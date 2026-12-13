@@ -7,12 +7,30 @@ pub mod ws;
 pub mod yahoo;
 
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use quantika_core::{Bar, Instrument};
 use serde_json::Value;
 
 pub use catalog::{Catalog, FillRow, NewRun, Result, RunInfo, SeriesInfo, Watch, default_home};
 pub use store::Series;
+
+type Notes = Box<dyn Fn(String) + Send + Sync>;
+static NOTES: OnceLock<Notes> = OnceLock::new();
+
+/// Says what a connector's thread ran into, like a dropped connection: on stderr, unless
+/// [`send_notes`] has pointed notes elsewhere.
+pub fn note(text: String) {
+    match NOTES.get() {
+        Some(send) => send(text),
+        None => eprintln!("{text}"),
+    }
+}
+
+/// Sends notes to `to` from now on, as a full-screen app must. The first call wins.
+pub fn send_notes(to: impl Fn(String) + Send + Sync + 'static) {
+    let _ = NOTES.set(Box::new(to));
+}
 
 /// An instrument as its source describes it, and its finished bars.
 #[derive(Debug)]
