@@ -1,17 +1,32 @@
 //! quantika-cli: the terminal app with no arguments, and commands with them.
 
 mod app;
+mod claude;
 mod commands;
+mod explorer;
+mod keymap;
 mod live;
+mod modal;
+mod monitor;
+mod session;
+mod skills;
+mod term;
+mod theme;
 mod ui;
+mod welcome;
 
 use std::io::{self, IsTerminal, stdout};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::SetTitle;
@@ -20,10 +35,10 @@ use quantika_core::time::parse_date;
 use quantika_data::{Catalog, default_home};
 use tokio::signal::unix::{SignalKind, signal};
 
-use app::{App, Msg};
+use app::{App, Event};
 
 const USAGE: &str = "usage:
-  quantika-cli                  the terminal app
+  quantika-cli [FOLDER]         the terminal app, in a project folder
   quantika-cli fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]
                                 Yahoo's SPY, or binance:BTCUSDT, binance-usdm:BTCUSDT
   quantika-cli ls
@@ -41,11 +56,15 @@ const TITLE_POP: &str = "\x1b[23;0t";
 const FRAME: Duration = Duration::from_millis(16);
 /// How long one batch may drain events before a frame gets a chance to draw.
 const DRAIN_BUDGET: Duration = Duration::from_millis(8);
+/// Bounded so a flood like `yes` blocks the reader instead of growing memory.
+const CHANNEL_SIZE: usize = 32;
+/// The commands. Any other first argument is the folder the app opens.
+const COMMANDS: [&str; 6] = ["fetch", "ls", "strategies", "backtest", "live", "bench"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        None => tui(),
+        Some(command) if COMMANDS.contains(&command) => run(command, &args[1..]),
         Some("-h" | "--help" | "help") => {
             println!(
                 "{USAGE}{}\n  quantika-cli {}",
@@ -54,7 +73,7 @@ fn main() -> ExitCode {
             );
             Ok(())
         }
-        Some(command) => run(command, &args[1..]),
+        folder => tui(folder.map(str::to_owned)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -171,12 +190,32 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
-fn tui() -> Result<(), String> {
+/// The app, in `folder`, or with none from home or `/`, as the app's icon starts it, in the
+/// project worked in last, or else on the welcome. Ends by starting again in another folder, or
+/// on the welcome, when asked to (Alt+O).
+fn tui(folder: Option<String>) -> Result<(), String> {
+    let welcome = std::env::var_os(welcome::VAR).is_some();
+    // SAFETY: no other thread has started yet. Removed so programs started from here don't pass
+    // it on to a later quantika-cli.
+    unsafe { std::env::remove_var(welcome::VAR) };
+    let root = PathBuf::from(folder.as_deref().unwrap_or("."));
+    let root = match root.canonicalize() {
+        Ok(root) if root.is_dir() => root,
+        _ => return Err(format!("{} isn't a folder\n{USAGE}", root.display())),
+    };
     if !stdout().is_terminal() {
         return Err("the app needs a terminal; see quantika-cli --help for commands".into());
     }
+    let config = session::config_path();
+    let start = if welcome {
+        None
+    } else if folder.is_none() && session::nowhere(&root) {
+        session::recent(&config).into_iter().next()
+    } else {
+        Some(root)
+    };
     let catalog = catalog()?;
-    ratatui::run(|terminal| {
+    let switch = ratatui::run(|terminal| {
         // Wraps ratatui's hook, which leaves raw mode and the alternate screen. Only the main
         // thread's panic ends the app.
         let hook = std::panic::take_hook();
@@ -188,59 +227,119 @@ fn tui() -> Result<(), String> {
         }));
         execute!(
             stdout(),
+            EnableMouseCapture,
+            EnableBracketedPaste,
             Print(USER_VAR_SET),
             Print(TITLE_PUSH),
             SetTitle("Quantika")
         )?;
-        let result = event_loop(terminal, catalog);
+        // Where the terminal offers it, this tells Shift+Enter from Enter, so Shift+Enter can
+        // start a new line in Claude. Asked before the input thread starts, which would
+        // otherwise take the answer.
+        if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            execute!(
+                stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+        }
+        let root = match start {
+            Some(root) => Ok(Some(root)),
+            None => welcome::run(terminal, &config),
+        };
+        let result = match root {
+            Ok(Some(root)) => event_loop(terminal, root, catalog),
+            other => other.map(|_| None),
+        };
         release_terminal()?;
         result
     })
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+    match switch {
+        Some(folder) => Err(welcome::reexec(folder.as_deref()).to_string()),
+        None => Ok(()),
+    }
 }
 
 fn release_terminal() -> io::Result<()> {
-    execute!(stdout(), Print(USER_VAR_CLEAR), Print(TITLE_POP))
+    if theme::THEMED.load(Ordering::Relaxed) {
+        execute!(stdout(), Print(theme::RESET))?;
+    }
+    // Popping with nothing pushed is ignored, so this is safe either way.
+    execute!(
+        stdout(),
+        PopKeyboardEnhancementFlags,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        Print(USER_VAR_CLEAR),
+        Print(TITLE_POP)
+    )
 }
 
-fn event_loop(terminal: &mut ratatui::DefaultTerminal, catalog: Catalog) -> io::Result<()> {
-    // Unbounded, as a live run's engine thread sends here and must never wait on the screen.
-    let (tx, rx) = mpsc::channel();
+/// Runs until the user quits. Returns `App::switch`, to open another folder or the welcome once
+/// the terminal is released.
+fn event_loop(
+    terminal: &mut ratatui::DefaultTerminal,
+    root: PathBuf,
+    catalog: Catalog,
+) -> io::Result<Option<Option<PathBuf>>> {
+    let (tx, rx) = mpsc::sync_channel(CHANNEL_SIZE);
     let input = tx.clone();
     thread::spawn(move || {
         while let Ok(event) = crossterm::event::read() {
-            if input.send(Msg::Input(event)).is_err() {
+            if input.send(Event::Input(event)).is_err() {
                 break;
             }
         }
     });
-    let mut app = App::new(catalog, tx);
+    let tick = tx.clone();
+    thread::spawn(move || {
+        while tick.send(Event::Tick).is_ok() {
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
+    // The project's name for the window's tab, and its folder for WezTerm's splits, which open
+    // where the program running is.
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    execute!(
+        stdout(),
+        SetTitle(name.unwrap_or_else(|| "Quantika".into()))
+    )?;
+    let _ = std::env::set_current_dir(&root);
+    let mut app = App::new(root, catalog, tx);
+    app.watch_quotes();
+    app.restore_session();
     let mut next_frame = Instant::now();
     loop {
-        let first = match app.dirty {
+        let first = match app.needs_draw {
             true => rx.recv_timeout(next_frame.saturating_duration_since(Instant::now())),
             false => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match first {
-            Ok(msg) => {
-                app.handle(msg);
+            Ok(event) => {
+                app.handle(event);
                 let budget = Instant::now() + DRAIN_BUDGET;
                 while Instant::now() < budget {
-                    let Ok(msg) = rx.try_recv() else { break };
-                    app.handle(msg);
+                    let Ok(event) = rx.try_recv() else { break };
+                    app.handle(event);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if app.quit {
+        if app.should_quit {
             break;
         }
-        if app.dirty && Instant::now() >= next_frame {
+        if !app.to_terminal.is_empty() {
+            execute!(stdout(), Print(std::mem::take(&mut app.to_terminal)))?;
+            theme::THEMED.store(app.themed, Ordering::Relaxed);
+        }
+        if app.needs_draw && Instant::now() >= next_frame {
             terminal.draw(|frame| app.draw(frame))?;
-            app.dirty = false;
+            app.needs_draw = false;
             next_frame = Instant::now() + FRAME;
         }
     }
-    Ok(())
+    Ok(app.switch)
 }
