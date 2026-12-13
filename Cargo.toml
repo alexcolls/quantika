@@ -12,9 +12,12 @@ license = "Apache-2.0"
 quantika-core = { path = "crates/core" }
 quantika-data = { path = "crates/data" }
 quantika-engine = { path = "crates/engine" }
+quantika-exec = { path = "crates/exec" }
 quantika-strategies = { path = "crates/strategies" }
+base64ct = { version = "1", features = ["alloc"] }
 bytemuck = { version = "1", features = ["derive"] }
 crossterm = "0.29"
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 memmap2 = "0.9"
 ratatui = "0.30"

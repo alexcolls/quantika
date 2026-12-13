@@ -1,0 +1,17 @@
+[package]
+name = "quantika-exec"
+description = "Quantika's outbound connectors: live order entry at each venue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
+quantika-data.workspace = true
+quantika-engine.workspace = true
+base64ct.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
