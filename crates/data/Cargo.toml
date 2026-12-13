@@ -1,0 +1,14 @@
+[package]
+name = "quantika-data"
+description = "Quantika's storage (memory-mapped bar files and a SQLite catalog) and inbound connectors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
+bytemuck.workspace = true
+memmap2.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
