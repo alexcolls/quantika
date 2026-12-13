@@ -1,0 +1,7 @@
+[package]
+name = "quantika"
+description = "The Quantika window: WezTerm with your config, running quantika-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
