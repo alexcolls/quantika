@@ -277,19 +277,22 @@ impl<'a> Ctx<'a> {
         if value > limits.max_order_value {
             return Err(Reject::OrderValue(value));
         }
-        let before: f64 = (0..self.instruments.len())
-            .map(|j| {
-                let id = InstrumentId(j as u32);
-                self.portfolio
-                    .exposure(id, self.position(id) + self.venue.pending(id))
-            })
-            .sum();
-        let gross =
-            before - self.portfolio.exposure(inst, held) + self.portfolio.exposure(inst, after);
-        let equity = self.equity();
-        // Orders that lower exposure always pass, so a position can be cut after prices moved.
-        if gross > before && gross > limits.max_leverage * equity * (1.0 + 1e-9) {
-            return Err(Reject::Leverage { gross, equity });
+        // Orders that lower exposure always pass, so a position can be cut after prices moved:
+        // only the rest need the gross over every instrument.
+        let added = self.portfolio.exposure(inst, after) - self.portfolio.exposure(inst, held);
+        if added > 0.0 {
+            let before: f64 = (0..self.instruments.len())
+                .map(|j| {
+                    let id = InstrumentId(j as u32);
+                    self.portfolio
+                        .exposure(id, self.position(id) + self.venue.pending(id))
+                })
+                .sum();
+            let gross = before + added;
+            let equity = self.equity();
+            if gross > limits.max_leverage * equity * (1.0 + 1e-9) {
+                return Err(Reject::Leverage { gross, equity });
+            }
         }
         self.next_order += 1;
         let order = Order {

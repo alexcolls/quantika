@@ -578,9 +578,25 @@ pub fn strategies() -> String {
         .collect()
 }
 
+/// Runs `run` three times: its last result, and the best and median of the times in seconds. The
+/// first run pays for cold caches and the CPU clocking up, so one run alone varies too much to
+/// compare.
+fn three_runs<T>(mut run: impl FnMut() -> T) -> (T, f64, f64) {
+    let mut times = [0.0; 3];
+    let mut result = None;
+    for time in &mut times {
+        let started = Instant::now();
+        let value = std::hint::black_box(run());
+        *time = started.elapsed().as_secs_f64();
+        result = Some(value); // The last run's result drops after its clock stops.
+    }
+    times.sort_by(f64::total_cmp);
+    (result.expect("ran three times"), times[0], times[1])
+}
+
 /// How fast the engine runs: `instruments` random walks of `bars` minute bars each, through a
-/// bare replay and then through `sma_cross`. In memory, which a memory-mapped series in the page
-/// cache reads as fast as.
+/// bare replay and then through `sma_cross`, three times each. In memory, which a memory-mapped
+/// series in the page cache reads as fast as.
 pub fn bench(instruments: usize, bars: usize) -> String {
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
     let mut random = move || {
@@ -615,11 +631,11 @@ pub fn bench(instruments: usize, bars: usize) -> String {
     let slices: Vec<&[Bar]> = series.iter().map(Vec::as_slice).collect();
     let events = instruments * bars;
 
-    let started = Instant::now();
-    let checksum: i64 = Replay::new(&slices, Interval::M1)
-        .map(|event| event.ts() & 1)
-        .sum();
-    let replay = started.elapsed().as_secs_f64();
+    let (checksum, replay, replay_median) = three_runs(|| {
+        Replay::new(&slices, Interval::M1)
+            .map(|event| event.ts() & 1)
+            .sum::<i64>()
+    });
 
     let setup = Setup {
         instruments: (0..instruments)
@@ -645,9 +661,8 @@ pub fn bench(instruments: usize, bars: usize) -> String {
         },
     };
     let entry = quantika_strategies::find("sma_cross").expect("sma_cross is registered");
-    let started = Instant::now();
-    let report = entry.backtest(&setup, &[("fast".into(), 10.0), ("slow".into(), 50.0)]);
-    let full = started.elapsed().as_secs_f64();
+    let params = [("fast".into(), 10.0), ("slow".into(), 50.0)];
+    let (report, full, full_median) = three_runs(|| entry.backtest(&setup, &params));
     let report = match report {
         Ok(report) => report,
         Err(err) => return format!("bench failed: {err}\n"),
@@ -655,12 +670,15 @@ pub fn bench(instruments: usize, bars: usize) -> String {
     let rate = |seconds: f64| events as f64 / seconds.max(1e-9) / 1e6;
     format!(
         "{instruments} instruments × {bars} bars = {events} events ({:.0} days of minutes)\n\
-         replay only        {:>8.1} ms  {:>7.1} M events/s  (checksum {checksum})\n\
-         sma_cross backtest {:>8.1} ms  {:>7.1} M events/s  {} fills, final equity {:.2}\n",
+         times: best of 3 runs, then their median; events/s from the best\n\
+         replay only        {:>8.1} ms  {:>8.1} ms  {:>7.1} M events/s  (checksum {checksum})\n\
+         sma_cross backtest {:>8.1} ms  {:>8.1} ms  {:>7.1} M events/s  {} fills, final equity {:.2}\n",
         (bars as Ts * MINUTE) as f64 / DAY as f64,
         replay * 1000.0,
+        replay_median * 1000.0,
         rate(replay),
         full * 1000.0,
+        full_median * 1000.0,
         rate(full),
         report.fills.len(),
         report.equity.last().map_or(0.0, |p| p.1),
