@@ -1,0 +1,10 @@
+[package]
+name = "quantika-core"
+description = "Quantika's shared types: fixed-point numbers, time, instruments, bars, orders and fills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
