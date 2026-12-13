@@ -1,0 +1,11 @@
+[package]
+name = "quantika-strategies"
+description = "Quantika's strategies and the registry the CLI and TUI run them from"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
+quantika-engine.workspace = true
