@@ -1,0 +1,286 @@
+//! The account: cash in each currency, positions, and what they are worth in the base currency.
+
+use quantika_core::num::SCALE;
+use quantika_core::{Fill, Instrument, InstrumentId, Money, Price, Qty, notional};
+
+/// `price × qty × multiplier` in 1e-18ths: [`notional`] before it rounds.
+fn raw(price: Price, qty: Qty, multiplier: i64) -> i128 {
+    price.0 as i128 * qty.0 as i128 * multiplier as i128
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Position {
+    /// Up for long, down for short.
+    pub qty: Qty,
+    /// What the open quantity cost, on average.
+    pub avg: Price,
+    /// What closing has made, in the instrument's currency, before fees.
+    pub realized: Money,
+}
+
+pub struct Portfolio {
+    /// Currency codes. The first is the base.
+    currencies: Vec<String>,
+    cash: Vec<Money>,
+    /// What the positions in each currency are worth at their last prices, unrounded: in
+    /// 1e-18ths, as price × quantity comes, so marking bar after bar adds no rounding error.
+    value: Vec<i128>,
+    /// Each currency's base-currency rate. The base's is 1.
+    rate: Vec<f64>,
+    /// The currency each instrument is priced in.
+    currency_of: Vec<usize>,
+    /// The currency whose rate each instrument's price is, if it is one.
+    rate_for: Vec<Option<usize>>,
+    multiplier: Vec<i64>,
+    positions: Vec<Position>,
+    last: Vec<Price>,
+    /// Fees paid, in the base currency.
+    pub fees: f64,
+    /// Value traded, in the base currency.
+    pub traded: f64,
+    /// Each closing fill's realized PnL, in the base currency, before fees.
+    pub trades: Vec<f64>,
+}
+
+impl Portfolio {
+    /// `cash` in `base`, with `instruments` to trade starting at prices `first`. `fx` names, for
+    /// each other currency an instrument is priced in, the instrument whose price is its base
+    /// rate.
+    pub fn new(
+        instruments: &[Instrument],
+        base: &str,
+        cash: Money,
+        fx: &[(String, InstrumentId)],
+        first: &[Price],
+    ) -> Result<Portfolio, String> {
+        let mut currencies = vec![base.to_owned()];
+        let mut currency_of = Vec::with_capacity(instruments.len());
+        for instrument in instruments {
+            let at = match currencies.iter().position(|c| *c == instrument.currency) {
+                Some(at) => at,
+                None => {
+                    currencies.push(instrument.currency.clone());
+                    currencies.len() - 1
+                }
+            };
+            currency_of.push(at);
+        }
+        let mut rate_for = vec![None; instruments.len()];
+        let mut rate = vec![1.0; currencies.len()];
+        for (at, currency) in currencies.iter().enumerate().skip(1) {
+            let Some((_, id)) = fx.iter().find(|(c, _)| c == currency) else {
+                return Err(format!(
+                    "no {currency}/{base} rate to value {currency} positions in {base}"
+                ));
+            };
+            rate_for[id.index()] = Some(at);
+            rate[at] = first[id.index()].to_f64();
+        }
+        let mut balances = vec![Money::ZERO; currencies.len()];
+        balances[0] = cash;
+        Ok(Portfolio {
+            value: vec![0; currencies.len()],
+            cash: balances,
+            rate,
+            currency_of,
+            rate_for,
+            multiplier: instruments.iter().map(|i| i.multiplier).collect(),
+            positions: vec![Position::default(); instruments.len()],
+            last: first.to_vec(),
+            currencies,
+            fees: 0.0,
+            traded: 0.0,
+            trades: Vec::new(),
+        })
+    }
+
+    pub fn position(&self, id: InstrumentId) -> &Position {
+        &self.positions[id.index()]
+    }
+
+    pub fn last(&self, id: InstrumentId) -> Price {
+        self.last[id.index()]
+    }
+
+    /// Cash in `currency`.
+    pub fn cash(&self, currency: &str) -> Money {
+        (self.currencies.iter().position(|c| c == currency)).map_or(Money::ZERO, |at| self.cash[at])
+    }
+
+    /// Whether any position is open.
+    pub fn exposed(&self) -> bool {
+        self.positions.iter().any(|p| !p.qty.is_zero())
+    }
+
+    /// Cash and positions, in the base currency.
+    pub fn equity(&self) -> f64 {
+        (self.cash.iter().zip(&self.value).zip(&self.rate))
+            .map(|((cash, value), rate)| (*cash + Money(value / SCALE as i128)).to_f64() * rate)
+            .sum()
+    }
+
+    /// What `qty` of `id` is worth at its last price, in the base currency, either way.
+    /// In f64, not exact: it sizes orders and checks limits, and runs for every instrument on
+    /// each order, where i128 division would cost.
+    pub fn exposure(&self, id: InstrumentId, qty: Qty) -> f64 {
+        let i = id.index();
+        (self.last[i].to_f64() * qty.to_f64() * self.multiplier[i] as f64).abs()
+            * self.rate[self.currency_of[i]]
+    }
+
+    /// `id`'s new last price.
+    pub fn mark(&mut self, id: InstrumentId, price: Price) {
+        let i = id.index();
+        let qty = self.positions[i].qty;
+        if !qty.is_zero() {
+            self.value[self.currency_of[i]] += raw(price - self.last[i], qty, self.multiplier[i]);
+        }
+        self.last[i] = price;
+        if let Some(currency) = self.rate_for[i] {
+            self.rate[currency] = price.to_f64();
+        }
+    }
+
+    pub fn apply(&mut self, fill: &Fill) {
+        let i = fill.inst.index();
+        let (currency, multiplier) = (self.currency_of[i], self.multiplier[i]);
+        let rate = self.rate[currency];
+        let qty = Qty(fill.qty.0 * fill.side.sign());
+        let cost = notional(fill.price, qty, multiplier);
+        self.cash[currency] -= cost + fill.fee;
+        // Held from here on at the last price, which marks move.
+        self.value[currency] += raw(self.last[i], qty, multiplier);
+        self.fees += fill.fee.to_f64() * rate;
+        self.traded += cost.abs().to_f64() * rate;
+
+        let position = &mut self.positions[i];
+        let old = position.qty;
+        let new = old + qty;
+        if old.0 == 0 || old.0.signum() == qty.0.signum() {
+            // Opening or adding: a new average.
+            let sum = position.avg.0 as i128 * old.0.abs() as i128
+                + fill.price.0 as i128 * qty.0.abs() as i128;
+            position.avg = Price((sum / new.0.abs() as i128) as i64);
+        } else {
+            let closed = old.0.abs().min(qty.0.abs());
+            let pnl = notional(
+                fill.price - position.avg,
+                Qty(closed * old.0.signum()),
+                multiplier,
+            );
+            position.realized += pnl;
+            self.trades.push(pnl.to_f64() * rate);
+            if new.is_zero() {
+                position.avg = Price::ZERO;
+            } else if new.0.signum() != old.0.signum() {
+                position.avg = fill.price; // Flipped: the rest opened at this price.
+            }
+        }
+        position.qty = new;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quantika_core::{AssetClass, OrderId, Side};
+
+    use super::*;
+
+    fn instrument(symbol: &str, currency: &str, multiplier: i64) -> Instrument {
+        Instrument {
+            id: InstrumentId(0),
+            symbol: symbol.into(),
+            venue: "test".into(),
+            asset_class: AssetClass::Equity,
+            currency: currency.into(),
+            tick: Price::from_f64(0.01),
+            lot: Qty::from_f64(1.0),
+            multiplier,
+            name: symbol.into(),
+        }
+    }
+
+    fn fill(inst: u32, side: Side, price: f64, qty: f64, fee: f64) -> Fill {
+        Fill {
+            order: OrderId(0),
+            inst: InstrumentId(inst),
+            ts: 0,
+            side,
+            price: Price::from_f64(price),
+            qty: Qty::from_f64(qty),
+            fee: Money::from_f64(fee),
+        }
+    }
+
+    fn usd(instruments: &[Instrument]) -> Portfolio {
+        let first = vec![Price::from_f64(100.0); instruments.len()];
+        Portfolio::new(instruments, "USD", Money::from_f64(10_000.0), &[], &first).unwrap()
+    }
+
+    #[test]
+    fn long_then_sold_in_two_steps() {
+        let mut p = usd(&[instrument("A", "USD", 1)]);
+        let a = InstrumentId(0);
+        p.apply(&fill(0, Side::Buy, 100.0, 10.0, 1.0));
+        assert_eq!(p.cash("USD").to_f64(), 8_999.0);
+        assert_eq!(p.equity(), 9_999.0, "cash plus 10 at the last price of 100");
+        p.mark(a, Price::from_f64(110.0));
+        assert_eq!(p.equity(), 10_099.0);
+        p.apply(&fill(0, Side::Sell, 110.0, 4.0, 1.0));
+        p.apply(&fill(0, Side::Sell, 120.0, 6.0, 1.0));
+        assert_eq!(p.trades, [40.0, 120.0]);
+        assert_eq!(p.position(a).qty, Qty::ZERO);
+        assert_eq!(p.position(a).realized.to_f64(), 160.0);
+        assert_eq!(p.cash("USD").to_f64(), 10_157.0, "160 made, 3 in fees");
+        p.mark(a, Price::from_f64(50.0));
+        assert_eq!(p.equity(), 10_157.0, "nothing held");
+        assert_eq!((p.fees, p.traded), (3.0, 1000.0 + 440.0 + 720.0));
+    }
+
+    #[test]
+    fn short_flips_long_with_a_multiplier() {
+        let mut p = usd(&[instrument("ES", "USD", 50)]);
+        let es = InstrumentId(0);
+        p.apply(&fill(0, Side::Sell, 100.0, 2.0, 0.0));
+        assert_eq!(p.equity(), 10_000.0);
+        p.mark(es, Price::from_f64(98.0));
+        assert_eq!(p.equity(), 10_200.0, "2 contracts × 2 points × 50");
+        p.apply(&fill(0, Side::Buy, 98.0, 3.0, 0.0));
+        assert_eq!(p.trades, [200.0]);
+        assert_eq!(p.position(es).qty, Qty::from_f64(1.0));
+        assert_eq!(
+            p.position(es).avg,
+            Price::from_f64(98.0),
+            "the flip opens at its price"
+        );
+        p.mark(es, Price::from_f64(99.0));
+        assert_eq!(p.equity(), 10_250.0);
+    }
+
+    #[test]
+    fn foreign_positions_are_worth_their_rate() {
+        let instruments = [
+            instrument("SAP", "EUR", 1),
+            instrument("EURUSD=X", "USD", 1),
+        ];
+        let fx = [("EUR".to_owned(), InstrumentId(1))];
+        let first = [Price::from_f64(100.0), Price::from_f64(1.10)];
+        let mut p =
+            Portfolio::new(&instruments, "USD", Money::from_f64(10_000.0), &fx, &first).unwrap();
+        p.apply(&fill(0, Side::Buy, 100.0, 10.0, 0.0));
+        assert_eq!(p.cash("EUR").to_f64(), -1_000.0, "bought on euro credit");
+        assert!((p.equity() - 10_000.0).abs() < 1e-9);
+        p.mark(InstrumentId(0), Price::from_f64(110.0));
+        p.mark(InstrumentId(1), Price::from_f64(1.20));
+        assert!(
+            (p.equity() - 10_120.0).abs() < 1e-9,
+            "100 euros made, at 1.20"
+        );
+        assert!((p.exposure(InstrumentId(0), Qty::from_f64(10.0)) - 1_320.0).abs() < 1e-9);
+        let err = Portfolio::new(&instruments, "USD", Money::ZERO, &[], &first).err();
+        assert_eq!(
+            err.as_deref(),
+            Some("no EUR/USD rate to value EUR positions in USD")
+        );
+    }
+}

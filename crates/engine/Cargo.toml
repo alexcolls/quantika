@@ -1,0 +1,10 @@
+[package]
+name = "quantika-engine"
+description = "Quantika's event-driven engine: replay, simulated venue, portfolio, risk and stats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
