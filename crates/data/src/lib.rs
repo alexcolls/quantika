@@ -1,7 +1,9 @@
 //! Quantika's data: bar storage, the catalog, and the connectors that bring data in.
 
+pub mod binance;
 pub mod catalog;
 pub mod store;
+pub mod ws;
 pub mod yahoo;
 
 use std::process::{Command, Stdio};

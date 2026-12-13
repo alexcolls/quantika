@@ -35,9 +35,13 @@ pub const DEFAULTS: [(&str, &str, &str); 19] = [
 /// Where instruments from here say they come from.
 pub const VENUE: &str = "yahoo";
 
-/// The symbol of the rate that turns `from` into `to`: `EURUSD=X`, dollars per euro.
+/// The symbol of the rate that turns `from` into `to`: `EURUSD=X`, dollars per euro. Yahoo
+/// quotes stablecoins as crypto: `USDT-USD`.
 pub fn fx_symbol(from: &str, to: &str) -> String {
-    format!("{from}{to}=X")
+    match from {
+        "USDT" | "USDC" => format!("{from}-{to}"),
+        _ => format!("{from}{to}=X"),
+    }
 }
 
 fn get(url: &str) -> Result<Value, String> {
