@@ -73,9 +73,17 @@ macro_rules! fixed {
             }
         }
 
+        /// Exact, without trailing zeros: `0.0001`, `47937.1`, `-3`. Venues take it as it is.
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{}", self.to_f64())
+                let raw = (self.0 as i128).unsigned_abs();
+                let (whole, frac) = (raw / SCALE as u128, raw % SCALE as u128);
+                let sign = if self.0 < 0 { "-" } else { "" };
+                if frac == 0 {
+                    return write!(f, "{sign}{whole}");
+                }
+                let digits = format!("{frac:09}");
+                write!(f, "{sign}{whole}.{}", digits.trim_end_matches('0'))
             }
         }
     };
@@ -133,6 +141,14 @@ impl Mul<f64> for Money {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_is_exact_and_trims_zeros() {
+        assert_eq!(Qty(10_000).to_string(), "0.00001");
+        assert_eq!(Price::from_f64(47_937.1).to_string(), "47937.1");
+        assert_eq!(Money(-3 * SCALE as i128).to_string(), "-3");
+        assert_eq!(Price(1).to_string(), "0.000000001");
+    }
 
     #[test]
     fn round_trips_and_rounds_at_a_billionth() {
