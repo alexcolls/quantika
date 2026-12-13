@@ -83,6 +83,13 @@
       "skillPath": "data/validate-data/SKILL.md",
       "source": "ml4t/skills",
       "sourceType": "github"
+    },
+    "rust-low-latency": {
+      "commit": "649a772b230c73d61c09a92da2f3f992c93104bb",
+      "computedHash": "b30a5bd9e2382dc329df5420055b4c495914b904f329b5166629f337b640f0d4",
+      "skillPath": "SKILL.md",
+      "source": "alexcolls/rust-low-latency",
+      "sourceType": "github"
     }
   },
   "version": 2
