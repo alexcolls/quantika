@@ -1,23 +1,28 @@
 //! The TUI: Markets (live Yahoo quotes), Data (the catalog's series as candles), Backtest
-//! (runs, their numbers, equity and fills) and Live (a live run's account, orders and log).
-//! Fetches, backtests and the live run work on threads, each with its own catalog connection,
-//! and report back through the event channel.
+//! (runs, their numbers, equity and fills) and Live (the live run's account, orders and log).
+//! Fetches and backtests run on worker threads, each with its own catalog connection, and
+//! report back through the event channel. Live runs are processes of their own, which the
+//! Live tab starts and attaches to.
 
-use std::panic::{self, AssertUnwindSafe};
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use quantika_core::num::SCALE;
 use quantika_core::time::{fmt_date, now, parse_date};
-use quantika_core::{Event, Interval, Order, OrderKind, Price, Qty, Ts};
+use quantika_core::{Interval, Price, Ts};
 use quantika_data::yahoo::{self, Quote};
 use quantika_data::{Catalog, FillRow, RunInfo, Series, SeriesInfo, Watch};
-use quantika_engine::{Ctx, stats};
+use quantika_engine::stats;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -25,6 +30,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 
 use crate::commands;
+use crate::live::{self, Run, Update};
 use crate::ui::{self, ACCENT, FALL, MUTED, NOTE};
 
 pub enum Msg {
@@ -33,12 +39,9 @@ pub enum Msg {
     Quotes(usize, Option<Vec<Quote>>),
     /// A job finished: what to say, and the run it made, if any.
     Done(Result<(String, Option<i64>), String>),
-    /// A line for the live log, and whether it's an error.
-    Said(String, bool),
-    /// The live run's account now.
-    Snap(Snapshot),
-    /// The live run ended: its report, or why it failed.
-    LiveDone(Result<String, String>),
+    /// Attached to a live run: the run so far, and the stream to send `stop` on.
+    Attached(Run, UnixStream),
+    Live(Update),
 }
 
 const TABS: [&str; 4] = ["Markets", "Data", "Backtest", "Live"];
@@ -48,10 +51,6 @@ const BACKTEST: usize = 2;
 const LIVE: usize = 3;
 /// How often quotes refresh.
 const EVERY: Duration = Duration::from_secs(60);
-/// How often, at most, a busy live run sends its account between fills and bars.
-const SNAP_EVERY: Duration = Duration::from_millis(100);
-/// How many lines the live log keeps.
-const LOG_LINES: usize = 1000;
 const LIVE_SPEC: &str = "sma_cross --symbols binance:BTCUSDT --paper fast=20 slow=100";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,88 +74,6 @@ impl Prompt {
     }
 }
 
-/// A live run's account at a moment, taken on the engine's thread.
-pub struct Snapshot {
-    equity: f64,
-    /// Whether a traded bar just closed, making this a point of the equity curve.
-    closed: bool,
-    /// How long the last market trade took to reach us, by the two clocks.
-    lag: Option<Ts>,
-    holdings: Vec<Holding>,
-    orders: Vec<(String, Order)>,
-}
-
-struct Holding {
-    symbol: String,
-    qty: Qty,
-    entry: Price,
-    /// The quote's middle, or the last close before a quote came.
-    mark: f64,
-    pnl: f64,
-}
-
-impl Snapshot {
-    fn of(ctx: &Ctx, closed: bool, lag: Option<Ts>) -> Snapshot {
-        let holdings = (ctx.traded().iter())
-            .map(|&id| {
-                let instrument = ctx.instrument(id);
-                let (qty, entry) = (ctx.position(id), ctx.entry(id));
-                let mark = match ctx.quote(id) {
-                    Some(quote) => (quote.bid.to_f64() + quote.ask.to_f64()) / 2.0,
-                    None => ctx.bars(id).last().map_or(0.0, |bar| bar.close.to_f64()),
-                };
-                let pnl = match qty.is_zero() {
-                    true => 0.0,
-                    false => (mark - entry.to_f64()) * qty.to_f64() * instrument.multiplier as f64,
-                };
-                Holding {
-                    symbol: instrument.symbol.clone(),
-                    qty,
-                    entry,
-                    mark,
-                    pnl,
-                }
-            })
-            .collect();
-        let orders = (ctx.traded().iter())
-            .flat_map(|&id| {
-                let symbol = &ctx.instrument(id).symbol;
-                ctx.open_orders(id).iter().map(|o| (symbol.clone(), *o))
-            })
-            .collect();
-        Snapshot {
-            equity: ctx.equity(),
-            closed,
-            lag,
-            holdings,
-            orders,
-        }
-    }
-}
-
-/// The live run this app started, and what it has said.
-struct LiveRun {
-    spec: String,
-    stop: Arc<AtomicBool>,
-    started: Instant,
-    running: bool,
-    snap: Option<Snapshot>,
-    /// The first snapshot's equity: the cash the run started with.
-    start: Option<f64>,
-    /// Equity at each traded bar's close.
-    equity: Vec<(f64, f64)>,
-    log: Vec<(String, bool)>,
-}
-
-impl LiveRun {
-    fn say(&mut self, line: String, error: bool) {
-        self.log.push((line, error));
-        if self.log.len() > LOG_LINES * 2 {
-            self.log.drain(..LOG_LINES);
-        }
-    }
-}
-
 type RunView = (i64, Vec<(Ts, f64)>, Vec<FillRow>);
 
 pub struct App {
@@ -164,8 +81,6 @@ pub struct App {
     home: PathBuf,
     tx: Sender<Msg>,
     pub quit: bool,
-    /// Quit once the live run has stopped.
-    quitting: bool,
     pub dirty: bool,
     tab: usize,
     /// The last message, and whether it was an error.
@@ -196,13 +111,13 @@ pub struct App {
 
     /// The next live run, as the command line takes it.
     live_spec: String,
-    live: Option<LiveRun>,
+    live: Option<Run>,
+    /// Where to send the live run `stop`.
+    live_conn: Option<UnixStream>,
 }
 
 impl App {
     pub fn new(catalog: Catalog, tx: Sender<Msg>) -> App {
-        let notes = tx.clone();
-        quantika_data::send_notes(move |text| drop(notes.send(Msg::Said(text, true))));
         let watch = Arc::new(Mutex::new(catalog.watchlist().unwrap_or_default()));
         let timeframe = Arc::new(AtomicUsize::new(yahoo::D1));
         let watcher = watch_quotes(tx.clone(), watch.clone(), timeframe.clone());
@@ -211,7 +126,6 @@ impl App {
             catalog,
             tx,
             quit: false,
-            quitting: false,
             dirty: true,
             tab: MARKETS,
             status: (String::new(), false),
@@ -232,7 +146,11 @@ impl App {
             view: None,
             live_spec: LIVE_SPEC.into(),
             live: None,
+            live_conn: None,
         };
+        if let Ok(stream) = UnixStream::connect(live::socket(&app.home)) {
+            app.attach(stream);
+        }
         app.reload();
         let daily: Vec<_> = (app.series.iter())
             .filter(|s| s.interval == Interval::D1)
@@ -291,34 +209,22 @@ impl App {
                     Err(err) => self.say(err, true),
                 }
             }
-            Msg::Said(line, error) => match &mut self.live {
-                Some(run) => run.say(line, error),
-                None => self.say(line, error),
-            },
-            Msg::Snap(snap) => {
-                if let Some(run) = &mut self.live {
-                    run.start.get_or_insert(snap.equity);
-                    if snap.closed {
-                        run.equity.push((now() as f64, snap.equity));
-                    }
-                    run.snap = Some(snap);
-                }
+            Msg::Attached(run, conn) => {
+                self.say(format!("attached to the live run {}", run.spec), false);
+                (self.live, self.live_conn) = (Some(run), Some(conn));
             }
-            Msg::LiveDone(result) => {
-                self.reload();
-                let said = match &result {
-                    Ok(_) => ("the live run stopped and was kept".to_owned(), false),
-                    Err(err) => (format!("live: {err}"), true),
-                };
-                if let Some(run) = &mut self.live {
-                    run.running = false;
+            Msg::Live(update) => {
+                if let Update::Done(result) = &update {
+                    self.reload();
+                    self.live_conn = None;
                     match result {
-                        Ok(report) => (report.lines()).for_each(|l| run.say(l.to_owned(), false)),
-                        Err(err) => run.say(err, true),
+                        Ok(_) => self.say("the live run stopped".into(), false),
+                        Err(err) => self.say(format!("live: {err}"), true),
                     }
                 }
-                self.say(said.0, said.1);
-                self.quit |= self.quitting;
+                if let Some(run) = &mut self.live {
+                    run.apply(update);
+                }
             }
         }
     }
@@ -346,8 +252,8 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Char('c') if ctrl => self.close(),
-            KeyCode::Char('q') => self.close(),
+            KeyCode::Char('c') if ctrl => self.quit = true,
+            KeyCode::Char('q') => self.quit = true,
             KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
             KeyCode::BackTab => self.tab = (self.tab + TABS.len() - 1) % TABS.len(),
             KeyCode::Right if alt => self.tab = (self.tab + 1) % TABS.len(),
@@ -365,21 +271,6 @@ impl App {
                 BACKTEST => self.backtest_key(code),
                 _ => self.live_key(code),
             },
-        }
-    }
-
-    /// Quits, once a live run has stopped and been kept. Asked twice, quits at once.
-    fn close(&mut self) {
-        match &self.live {
-            Some(run) if run.running && !self.quitting => {
-                run.stop.store(true, Ordering::Relaxed);
-                self.quitting = true;
-                self.say(
-                    "stopping the live run, then quitting; q again quits now".into(),
-                    false,
-                );
-            }
-            _ => self.quit = true,
         }
     }
 
@@ -487,12 +378,12 @@ impl App {
         match code {
             KeyCode::Char('e') => self.input = Some((Prompt::Live, self.live_spec.clone())),
             KeyCode::Char('r') | KeyCode::Enter => self.go_live(false),
-            KeyCode::Char('s') => match &self.live {
-                Some(run) if run.running => {
-                    run.stop.store(true, Ordering::Relaxed);
-                    self.say("stopping the live run".into(), false);
-                }
-                _ => self.say("no live run to stop".into(), true),
+            KeyCode::Char('s') => match &mut self.live_conn {
+                Some(conn) => match writeln!(conn, "stop") {
+                    Ok(()) => self.say("stopping the live run".into(), false),
+                    Err(err) => self.say(format!("couldn't reach the live run: {err}"), true),
+                },
+                None => self.say("no live run to stop".into(), true),
             },
             _ => {}
         }
@@ -618,14 +509,17 @@ impl App {
         });
     }
 
-    /// Starts the live run `live_spec` describes on its own thread, unless one runs. A mainnet
-    /// run starts once `confirmed`.
-    ///
-    /// ponytail: the run lives in this process, so quitting the app stops it. The daemon
-    /// will keep runs going without the app, which will then attach to it.
+    /// Starts the live run `live_spec` describes as a process of its own, which goes on when
+    /// the app quits, and attaches to it. Attaches to the run going instead, if one is. A
+    /// mainnet run starts once `confirmed`.
     fn go_live(&mut self, confirmed: bool) {
         if self.live_running() {
             return self.say("a live run is going: s stops it".into(), true);
+        }
+        let path = live::socket(&self.home);
+        if let Ok(stream) = UnixStream::connect(&path) {
+            self.tab = LIVE;
+            return self.attach(stream);
         }
         let words: Vec<String> = (self.live_spec.split_whitespace())
             .map(str::to_owned)
@@ -634,49 +528,47 @@ impl App {
             self.input = Some((Prompt::Mainnet, String::new()));
             return;
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        self.live = Some(LiveRun {
-            spec: self.live_spec.clone(),
-            stop: stop.clone(),
-            started: Instant::now(),
-            running: true,
-            snap: None,
-            start: None,
-            equity: Vec::new(),
-            log: Vec::new(),
+        let log = live::log(&self.home);
+        let started = File::create(&log).and_then(|out| {
+            Command::new(std::env::current_exe()?)
+                .arg("live")
+                .args(&words)
+                .env("QUANTIKA_HOME", &self.home)
+                .stdin(Stdio::null())
+                .stdout(out.try_clone()?)
+                .stderr(out)
+                // Out of the terminal's process group, so closing the terminal leaves it be.
+                .process_group(0)
+                .spawn()
         });
+        let mut child = match started {
+            Ok(child) => child,
+            Err(err) => return self.say(format!("couldn't start the live run: {err}"), true),
+        };
         self.tab = LIVE;
         self.say("starting the live run".into(), false);
-        let (home, tx) = (self.home.clone(), self.tx.clone());
+        let tx = self.tx.clone();
         thread::spawn(move || {
-            let (said, snaps) = (tx.clone(), tx.clone());
-            let (mut lag, mut sent) = (None, None::<Instant>);
-            let run = || {
-                let catalog = Catalog::open(&home).map_err(|err| err.to_string())?;
-                commands::live(
-                    &catalog,
-                    &words,
-                    &stop,
-                    &mut |line| drop(said.send(Msg::Said(line, false))),
-                    &mut |ctx, event| {
-                        if let Some(Event::Trade { trade, .. }) = event {
-                            lag = Some(now() - trade.ts);
-                        }
-                        let closed = matches!(event, Some(Event::Bar { id, .. }) if ctx.traded().contains(id));
-                        let news = closed
-                            || matches!(event, None | Some(Event::Fill(_) | Event::Closed { .. }));
-                        if news || sent.is_none_or(|at| at.elapsed() >= SNAP_EVERY) {
-                            sent = Some(Instant::now());
-                            let _ = snaps.send(Msg::Snap(Snapshot::of(ctx, closed, lag)));
-                        }
-                    },
-                )
-            };
-            // A panic here would otherwise leave the tab saying the run goes on.
-            let result = panic::catch_unwind(AssertUnwindSafe(run))
-                .unwrap_or_else(|_| Err("the live run crashed".into()));
-            let _ = tx.send(Msg::LiveDone(result));
+            loop {
+                if let Ok(stream) = UnixStream::connect(&path) {
+                    attach(tx, stream);
+                    break;
+                }
+                if let Ok(Some(_)) = child.try_wait() {
+                    let said = fs::read_to_string(&log).unwrap_or_default();
+                    let why = said.lines().last().unwrap_or("it ended at once");
+                    let why = why.strip_prefix("quantika-cli: ").unwrap_or(why);
+                    let _ = tx.send(Msg::Live(Update::Done(Err(why.to_owned()))));
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = child.wait(); // Not to leave a zombie, while the app runs.
         });
+    }
+
+    fn attach(&self, stream: UnixStream) {
+        attach(self.tx.clone(), stream);
     }
 
     // --- Drawing ---
@@ -1083,7 +975,7 @@ impl App {
         let mut title = vec![Span::raw(" Live · ")];
         title.push(match run.running {
             true => Span::styled(
-                format!("running {}", ago(run.started.elapsed().as_secs_f64())),
+                format!("running {}", ago((now() - run.started) as f64 / 1e9)),
                 Style::new().fg(ui::RISE),
             ),
             false => Span::styled("stopped", Style::new().fg(MUTED)),
@@ -1121,10 +1013,10 @@ impl App {
         let rows = holdings.iter().map(|h| {
             Row::new([
                 Cell::from(h.symbol.clone()),
-                Cell::from(Line::from(short(h.qty.to_f64())).right_aligned()),
-                Cell::from(match h.qty.is_zero() {
+                Cell::from(Line::from(short(h.qty)).right_aligned()),
+                Cell::from(match h.qty == 0.0 {
                     true => Line::default(),
-                    false => Line::from(short(h.entry.to_f64())).right_aligned(),
+                    false => Line::from(short(h.entry)).right_aligned(),
                 }),
                 Cell::from(Line::from(short(h.mark)).right_aligned()),
                 Cell::from(
@@ -1144,32 +1036,28 @@ impl App {
         frame.render_widget(table, account);
 
         let open = run.snap.as_ref().map_or(&[][..], |snap| &snap.orders);
-        let rows = open.iter().map(|(symbol, order)| {
-            let color = if order.side.sign() > 0 {
-                ui::RISE
-            } else {
-                FALL
-            };
-            let kind = match order.kind {
-                OrderKind::Market => "market".to_owned(),
-                OrderKind::Limit(price) => format!("limit {}", short(price.to_f64())),
-                OrderKind::Stop(price) => format!("stop {}", short(price.to_f64())),
+        let rows = open.iter().map(|order| {
+            let (side, color) = match order.buy {
+                true => ("buy", ui::RISE),
+                false => ("sell", FALL),
             };
             Row::new([
-                Cell::from(format!("#{}", order.id.0)),
-                Cell::from(symbol.clone()),
-                Cell::from(Span::styled(order.side.name(), Style::new().fg(color))),
-                Cell::from(Line::from(short(order.qty.to_f64())).right_aligned()),
-                Cell::from(kind),
+                Cell::from(format!("#{}", order.id)),
+                Cell::from(order.symbol.clone()),
+                Cell::from(Span::styled(side, Style::new().fg(color))),
+                Cell::from(Line::from(short(order.qty)).right_aligned()),
+                Cell::from(order.kind.clone()),
             ])
         });
         let table = Table::new(rows, [6, 14, 4, 12, 20].map(Constraint::Length))
             .block(ui::block(format!(" Open orders · {} ", open.len())));
         frame.render_widget(table, orders);
 
-        let mut points = run.equity.clone();
+        let mut points: Vec<(f64, f64)> = (run.equity.iter())
+            .map(|&(ts, equity)| (ts as f64, equity))
+            .collect();
         if let Some(snap) = &run.snap {
-            points.push((now() as f64, snap.equity));
+            points.push((snap.at as f64, snap.equity));
         }
         let span = match (points.first(), points.last()) {
             (Some(first), Some(last)) => (last.0 - first.0) / 1e9,
@@ -1194,6 +1082,16 @@ impl App {
             .collect();
         frame.render_widget(Paragraph::new(lines).block(ui::block(" Log ")), log);
     }
+}
+
+/// Follows the live run behind `stream`, through the app's channel.
+fn attach(tx: Sender<Msg>, stream: UnixStream) {
+    let updates = tx.clone();
+    live::attach(
+        stream,
+        move |run, conn| tx.send(Msg::Attached(run, conn)).is_ok(),
+        move |update| updates.send(Msg::Live(update)).is_ok(),
+    );
 }
 
 /// Fetches the watchlist's quotes now and every [`EVERY`], or at once when unparked.
@@ -1277,37 +1175,36 @@ mod tests {
     }
 
     #[test]
-    fn the_live_tab_follows_its_run_and_quits_after_it() {
+    fn the_live_tab_follows_its_run_and_stops_it() {
+        use crate::live::{Holding, Snapshot};
+        use std::io::{BufRead, BufReader};
+
         let home = std::env::temp_dir().join(format!("quantika-app-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = App::new(Catalog::open(&home).unwrap(), tx);
-        app.live = Some(LiveRun {
-            spec: LIVE_SPEC.into(),
-            stop: Arc::new(AtomicBool::new(false)),
-            started: Instant::now(),
-            running: true,
-            snap: None,
-            start: None,
-            equity: Vec::new(),
-            log: Vec::new(),
-        });
+        let (conn, daemon) = UnixStream::pair().unwrap();
+        app.handle(Msg::Attached(Run::new(LIVE_SPEC.into()), conn));
         let snap = |equity, closed| Snapshot {
+            at: now(),
             equity,
             closed,
             lag: Some(42_000_000),
             holdings: vec![Holding {
                 symbol: "BTCUSDT".into(),
-                qty: Qty::from_f64(0.5),
-                entry: Price::from_f64(50_000.0),
+                qty: 0.5,
+                entry: 50_000.0,
                 mark: 50_100.0,
                 pnl: 50.0,
             }],
             orders: Vec::new(),
         };
-        app.handle(Msg::Snap(snap(100_000.0, false)));
-        app.handle(Msg::Snap(snap(100_050.0, true)));
-        app.handle(Msg::Said("binance feed: reconnecting".into(), true));
+        app.handle(Msg::Live(Update::Snap(snap(100_000.0, false))));
+        app.handle(Msg::Live(Update::Snap(snap(100_050.0, true))));
+        app.handle(Msg::Live(Update::Said(
+            "binance feed: reconnecting".into(),
+            true,
+        )));
         let run = app.live.as_ref().unwrap();
         assert_eq!((run.start, run.equity.len()), (Some(100_000.0), 1));
 
@@ -1328,10 +1225,12 @@ mod tests {
             assert!(screen.contains(shown), "{shown} isn't on the screen");
         }
 
-        app.close();
-        assert!(app.live.as_ref().unwrap().stop.load(Ordering::Relaxed) && !app.quit);
-        app.handle(Msg::LiveDone(Ok("run #1".into())));
-        assert!(app.quit && !app.live_running());
+        app.live_key(KeyCode::Char('s'));
+        let mut said = String::new();
+        BufReader::new(daemon).read_line(&mut said).unwrap();
+        assert_eq!(said, "stop\n");
+        app.handle(Msg::Live(Update::Done(Ok("run #1".into()))));
+        assert!(!app.live_running() && app.live_conn.is_none());
     }
 
     #[test]

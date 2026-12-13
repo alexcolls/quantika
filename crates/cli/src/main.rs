@@ -2,6 +2,7 @@
 
 mod app;
 mod commands;
+mod live;
 mod ui;
 
 use std::io::{self, IsTerminal, stdout};
@@ -17,6 +18,7 @@ use crossterm::terminal::SetTitle;
 use quantika_core::Interval;
 use quantika_core::time::parse_date;
 use quantika_data::{Catalog, default_home};
+use tokio::signal::unix::{SignalKind, signal};
 
 use app::{App, Msg};
 
@@ -132,22 +134,24 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         "live" => {
             static STOP: AtomicBool = AtomicBool::new(false);
+            // Ctrl+C or SIGTERM stops the run and keeps it, as the TUI's s does.
             thread::spawn(|| {
-                if let Ok(runtime) = quantika_data::ws::runtime()
-                    && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
-                {
+                let Ok(runtime) = quantika_data::ws::runtime() else {
+                    return;
+                };
+                let stopped = runtime.block_on(async {
+                    let mut term = signal(SignalKind::terminate()).ok()?;
+                    tokio::select! {
+                        said = tokio::signal::ctrl_c() => said.ok(),
+                        _ = term.recv() => Some(()),
+                    }
+                });
+                if stopped.is_some() {
                     STOP.store(true, Ordering::Relaxed);
                 }
             });
             println!("Ctrl+C stops the run.");
-            let report = commands::live(
-                &catalog()?,
-                args,
-                &STOP,
-                &mut |line| println!("{line}"),
-                &mut |_, _| {},
-            )?;
-            print!("{report}");
+            print!("{}", live::serve(&catalog()?, args, &STOP)?);
             Ok(())
         }
         "bench" => {

@@ -315,9 +315,11 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
 pub const LIVE_USAGE: &str =
     "live NAME --symbols binance:A,B [--interval 1m] [--from YYYY-MM-DD] [--paper | --mainnet]
          [backtest's options…] [param=value…]
-         Trades on Binance's testnet until Ctrl+C, with QUANTIKA_BINANCE_KEY and
+         Trades on Binance's testnet until Ctrl+C or SIGTERM, with QUANTIKA_BINANCE_KEY and
          QUANTIKA_BINANCE_SECRET_FILE, its Ed25519 private key; --paper fills orders on the
-         simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.";
+         simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.
+         One run at a time, which the TUI's Live tab attaches to, and starts as a process of
+         its own that outlives the TUI, logging to $QUANTIKA_HOME/live.log.";
 
 /// Trades the strategy `words` describe on Binance until `stop` is set, then keeps the run and
 /// returns its report. It warms up on the last 1000 bars, or those from `--from`. Lines like
