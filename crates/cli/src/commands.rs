@@ -326,8 +326,10 @@ pub const LIVE_USAGE: &str =
 /// fills and closed bars go to `say`; `watch` sees the account after every event, and every
 /// quarter second with none, on the engine's thread, so it must not block.
 ///
+/// Its feed's quotes and trades are recorded as ticks under the catalog's home.
+///
 /// ponytail: live bars aren't stored, and the run starts flat with `--cash`, whatever the
-/// account holds. Record ticks and reconcile with the account when runs outlive a session.
+/// account holds. Reconcile with the account when runs outlive a session.
 pub fn live(
     catalog: &Catalog,
     words: &[String],
@@ -404,12 +406,21 @@ pub fn live(
     let symbols = (setup.instruments.iter())
         .map(|i| (i.symbol.clone(), i.id))
         .collect();
+    let testnet = !paper && !mainnet;
+    let home = catalog.home().to_owned();
+    say(format!(
+        "recording ticks to {}",
+        home.join("ticks")
+            .join(binance::tick_venue(market, testnet))
+            .display()
+    ));
     binance::feed(
         market,
-        !paper && !mainnet,
+        testnet,
         symbols,
         interval,
         events.clone(),
+        Some(home),
     );
     let (mode, venue): (_, Option<Box<dyn Venue>>) = match (paper, mainnet) {
         (true, _) => ("paper", None),
