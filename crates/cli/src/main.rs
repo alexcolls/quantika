@@ -200,7 +200,8 @@ fn release_terminal() -> io::Result<()> {
 }
 
 fn event_loop(terminal: &mut ratatui::DefaultTerminal, catalog: Catalog) -> io::Result<()> {
-    let (tx, rx) = mpsc::sync_channel(64);
+    // Unbounded, as a live run's engine thread sends here and must never wait on the screen.
+    let (tx, rx) = mpsc::channel();
     let input = tx.clone();
     thread::spawn(move || {
         while let Ok(event) = crossterm::event::read() {
