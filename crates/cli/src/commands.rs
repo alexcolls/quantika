@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
@@ -320,15 +319,20 @@ pub const LIVE_USAGE: &str =
          QUANTIKA_BINANCE_SECRET_FILE, its Ed25519 private key; --paper fills orders on the
          simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.";
 
-/// Set by Ctrl+C, to end a live run.
-static STOP: AtomicBool = AtomicBool::new(false);
-
-/// Trades the strategy `words` describe on Binance until Ctrl+C, saying what happens as it
-/// goes, then keeps the run. It warms up on the last 1000 bars, or those from `--from`.
+/// Trades the strategy `words` describe on Binance until `stop` is set, then keeps the run and
+/// returns its report. It warms up on the last 1000 bars, or those from `--from`. Lines like
+/// fills and closed bars go to `say`; `watch` sees the account after every event, and every
+/// quarter second with none, on the engine's thread, so it must not block.
 ///
 /// ponytail: live bars aren't stored, and the run starts flat with `--cash`, whatever the
 /// account holds. Record ticks and reconcile with the account when runs outlive a session.
-pub fn live(catalog: &Catalog, words: &[String]) -> Result<String, String> {
+pub fn live(
+    catalog: &Catalog,
+    words: &[String],
+    stop: &AtomicBool,
+    say: &mut dyn FnMut(String),
+    watch: &mut dyn FnMut(&Ctx, Option<&Event>),
+) -> Result<String, String> {
     let flag = |name: &str| words.iter().any(|word| word == name);
     let (paper, mainnet) = (flag("--paper"), flag("--mainnet"));
     if paper && mainnet {
@@ -358,7 +362,7 @@ pub fn live(catalog: &Catalog, words: &[String]) -> Result<String, String> {
 
     let from = spec.from.unwrap_or_else(|| now() - 1000 * interval.nanos());
     for given in &spec.symbols {
-        println!("{}", fetch(catalog, given, interval, Some(from))?);
+        say(fetch(catalog, given, interval, Some(from))?);
     }
     let found = instruments(catalog, &spec.symbols, interval)?;
     let base = common_currency(&found);
@@ -417,23 +421,16 @@ pub fn live(catalog: &Catalog, words: &[String]) -> Result<String, String> {
             )
         }
     };
-    thread::spawn(|| {
-        if let Ok(runtime) = quantika_data::ws::runtime()
-            && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
-        {
-            STOP.store(true, Ordering::Relaxed);
-        }
-    });
-    println!(
-        "{} {mode} on {}, {} bars: warmed up on {warm} bars. Ctrl+C stops it.",
+    say(format!(
+        "{} {mode} on {}, {} bars: warmed up on {warm} bars",
         entry.name,
         spec.symbols.join(", "),
         interval.name()
-    );
+    ));
     let mut open = 0;
-    let watch = |ctx: &Ctx, event: Option<&Event>| {
+    let engine_watch = |ctx: &Ctx, event: Option<&Event>| {
         match event {
-            Some(Event::Fill(fill)) => println!(
+            Some(Event::Fill(fill)) => say(format!(
                 "{}  fill  {} {} {} at {}, fee {}",
                 fmt_ts(fill.ts),
                 fill.side.name(),
@@ -441,29 +438,30 @@ pub fn live(catalog: &Catalog, words: &[String]) -> Result<String, String> {
                 ctx.instrument(fill.inst).symbol,
                 fill.price,
                 fill.fee
-            ),
-            Some(Event::Bar { id, ts, bar }) if ctx.traded().contains(id) => println!(
+            )),
+            Some(Event::Bar { id, ts, bar }) if ctx.traded().contains(id) => say(format!(
                 "{}  {}  close {}  position {}  equity {:.2}",
                 fmt_ts(*ts),
                 ctx.instrument(*id).symbol,
                 bar.close,
                 ctx.position(*id),
                 ctx.equity()
-            ),
+            )),
             _ => {}
         }
+        watch(ctx, event);
         open = ctx
             .traded()
             .iter()
             .map(|id| ctx.open_orders(*id).len())
             .sum();
-        !STOP.load(Ordering::Relaxed)
+        !stop.load(Ordering::Relaxed)
     };
     let started = Instant::now();
     let live = Live {
         events: received,
         venue,
-        watch: Box::new(watch),
+        watch: Box::new(engine_watch),
     };
     let report = entry.live(&setup, &spec.params, live)?;
     let elapsed = started.elapsed();

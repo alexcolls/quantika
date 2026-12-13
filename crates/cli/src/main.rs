@@ -6,6 +6,7 @@ mod ui;
 
 use std::io::{self, IsTerminal, stdout};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -130,7 +131,23 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "live" => {
-            print!("{}", commands::live(&catalog()?, args)?);
+            static STOP: AtomicBool = AtomicBool::new(false);
+            thread::spawn(|| {
+                if let Ok(runtime) = quantika_data::ws::runtime()
+                    && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
+                {
+                    STOP.store(true, Ordering::Relaxed);
+                }
+            });
+            println!("Ctrl+C stops the run.");
+            let report = commands::live(
+                &catalog()?,
+                args,
+                &STOP,
+                &mut |line| println!("{line}"),
+                &mut |_, _| {},
+            )?;
+            print!("{report}");
             Ok(())
         }
         "bench" => {
