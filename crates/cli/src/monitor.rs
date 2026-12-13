@@ -1,10 +1,13 @@
 //! The Monitor pane: a tab per chart, one symbol at a timeframe of the row above it, as candles or
-//! a line, and a tab per backtest run, with its numbers, equity, drawdown and fills.
+//! a line, a tab per backtest run, with its numbers, equity, drawdown and fills, and one for the
+//! live run, with its account, open orders, equity and log.
 //!
 //! A chart's bars come from Yahoo or Binance on a worker thread, and are fetched again once they
 //! are as old as one bar. Until they come, or when the fetch fails, the catalog's series shows.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,11 +23,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table, Wrap};
 use serde_json::{Value, json};
 
 use crate::app::Event;
 use crate::commands;
+use crate::live::{Run, Update};
 use crate::theme::{FALL, MUTED, RISE};
 use crate::ui::{self, TabHits, tab_line};
 
@@ -45,6 +49,8 @@ pub const DAILY: usize = 6;
 const BARS: i64 = 600;
 /// The soonest a chart is fetched again, however short its bars.
 const REFRESH: Duration = Duration::from_secs(60);
+/// The live run the Live tab offers first.
+pub const LIVE_SPEC: &str = "sma_cross --symbols binance:BTCUSDT --paper fast=20 slow=100";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tab {
@@ -55,6 +61,7 @@ pub enum Tab {
         candles: bool,
     },
     Run(i64),
+    Live,
 }
 
 impl Tab {
@@ -64,6 +71,7 @@ impl Tab {
                 symbol, timeframe, ..
             } => format!("{} {symbol} {}", index + 1, TIMEFRAMES[*timeframe].0),
             Tab::Run(id) => format!("{} run #{id}", index + 1),
+            Tab::Live => format!("{} live", index + 1),
         }
     }
 }
@@ -76,6 +84,11 @@ pub enum Cmd {
     /// The run's backtest, to edit and run again.
     EditRun(i64),
     DeleteRun(i64),
+    /// The live run to start, to edit.
+    EditLive,
+    /// Start the live run, or attach to the one going.
+    StartLive,
+    StopLive,
 }
 
 /// Bars for one symbol and interval, with how many decimals its prices have, and when they were
@@ -103,6 +116,11 @@ pub struct Monitor {
     failed: HashMap<Key, (String, Instant)>,
     /// The run tab's equity curve and fills, read from the catalog when it shows.
     run: Option<RunView>,
+    /// The live run attached to, and the stream to send it `stop` on while it runs.
+    pub live: Option<Run>,
+    live_conn: Option<UnixStream>,
+    /// The next live run, as `quantika-cli live` takes it.
+    pub live_spec: String,
 }
 
 impl Monitor {
@@ -110,7 +128,7 @@ impl Monitor {
     pub fn open_chart(&mut self, symbol: &str, timeframe: Option<usize>) {
         let found = self.tabs.iter().position(|tab| match tab {
             Tab::Chart { symbol: s, .. } => s == symbol,
-            Tab::Run(_) => false,
+            Tab::Run(_) | Tab::Live => false,
         });
         let at = found.unwrap_or_else(|| {
             self.tabs.push(Tab::Chart {
@@ -127,13 +145,63 @@ impl Monitor {
     }
 
     pub fn open_run(&mut self, id: i64) {
-        self.active = match self.tabs.iter().position(|tab| *tab == Tab::Run(id)) {
+        self.open(Tab::Run(id));
+    }
+
+    pub fn open_live(&mut self) {
+        self.open(Tab::Live);
+    }
+
+    /// Shows `tab`, opening it if it isn't open.
+    fn open(&mut self, tab: Tab) {
+        self.active = match self.tabs.iter().position(|open| *open == tab) {
             Some(at) => at,
             None => {
-                self.tabs.push(Tab::Run(id));
+                self.tabs.push(tab);
                 self.tabs.len() - 1
             }
         };
+    }
+
+    /// Follows the live run behind `conn`, opening its tab, though not showing it, if it's shut.
+    pub fn on_attached(&mut self, run: Run, conn: UnixStream) {
+        (self.live, self.live_conn) = (Some(run), Some(conn));
+        if !self.tabs.contains(&Tab::Live) {
+            self.tabs.push(Tab::Live);
+        }
+    }
+
+    /// Takes what the live run says. Returns what to tell when it has ended.
+    pub fn on_live(&mut self, update: Update) -> Option<String> {
+        let ended = match &update {
+            Update::Done(Ok(_)) => Some("The live run stopped".to_owned()),
+            Update::Done(Err(err)) => Some(format!("Live: {err}")),
+            _ => None,
+        };
+        if ended.is_some() {
+            self.live_conn = None;
+        }
+        if let Some(run) = &mut self.live {
+            run.apply(update);
+        }
+        ended
+    }
+
+    pub fn live_running(&self) -> bool {
+        self.live.as_ref().is_some_and(|run| run.running)
+    }
+
+    /// Asks the live run to stop, which keeps it in the catalog. Returns what to tell.
+    pub fn stop_live(&mut self) -> String {
+        let running = self.live_running();
+        match &mut self.live_conn {
+            Some(conn) => match writeln!(conn, "stop") {
+                Ok(()) => "Stopping the live run".into(),
+                Err(err) => format!("Couldn't reach the live run: {err}"),
+            },
+            None if running => "The live run is still starting".into(),
+            None => "No live run to stop".into(),
+        }
     }
 
     /// Closes run `id`'s tab, as when the run is deleted.
@@ -179,6 +247,7 @@ impl Monitor {
                     "candles": candles,
                 }),
                 Tab::Run(id) => json!({"run": id}),
+                Tab::Live => json!({"live": true}),
             })
             .collect()
     }
@@ -189,6 +258,9 @@ impl Monitor {
             .filter_map(|tab| {
                 if let Some(id) = tab["run"].as_i64() {
                     return Some(Tab::Run(id));
+                }
+                if tab["live"] == true {
+                    return Some(Tab::Live);
                 }
                 let timeframe = (TIMEFRAMES.iter())
                     .position(|(name, ..)| tab["timeframe"] == *name)
@@ -209,7 +281,7 @@ impl Monitor {
             Tab::Chart {
                 symbol, timeframe, ..
             } => Some((symbol.clone(), TIMEFRAMES[*timeframe].1)),
-            Tab::Run(_) => None,
+            Tab::Run(_) | Tab::Live => None,
         }
     }
 
@@ -269,7 +341,8 @@ impl Monitor {
         }
     }
 
-    /// Shift+←/→ switch tabs. ←/→, `c` and `r` work the chart; `e` and `x` the run.
+    /// Shift+←/→ switch tabs. ←/→, `c` and `r` work the chart; `e` and `x` the run; `e`, Enter
+    /// and `s` the live run.
     pub fn on_key(&mut self, key: KeyEvent) -> Cmd {
         match (key.modifiers, key.code) {
             (KeyModifiers::SHIFT, KeyCode::Left) => self.cycle(-1),
@@ -300,6 +373,12 @@ impl Monitor {
                     KeyCode::Char('x') | KeyCode::Delete => return Cmd::DeleteRun(*id),
                     _ => {}
                 },
+                Some(Tab::Live) => match code {
+                    KeyCode::Char('e') => return Cmd::EditLive,
+                    KeyCode::Enter | KeyCode::Char('r') => return Cmd::StartLive,
+                    KeyCode::Char('s') => return Cmd::StopLive,
+                    _ => {}
+                },
                 None => {}
             },
         }
@@ -327,9 +406,9 @@ impl Monitor {
         if self.tabs.is_empty() {
             let hint = Paragraph::new(
                 "No chart open. Enter on a symbol in the Watchlist or Data charts it, Alt+T or \
-                 Enter here asks for one, and the Runs button opens backtests.",
+                 Enter here asks for one, and the Runs button opens backtests and the live run.",
             )
-            .wrap(ratatui::widgets::Wrap { trim: true })
+            .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));
             frame.render_widget(hint, area);
             return;
@@ -352,6 +431,7 @@ impl Monitor {
                 candles,
             } => self.draw_chart(frame, body, &symbol, timeframe, candles),
             Tab::Run(id) => self.draw_run(frame, body, catalog, runs, id),
+            Tab::Live => self.draw_live(frame, body),
         }
     }
 
@@ -568,6 +648,149 @@ impl Monitor {
             dates,
         );
     }
+
+    /// The live run: its spec, then its account and open orders beside its equity and log when
+    /// there's room, else all four one under the other.
+    fn draw_live(&self, frame: &mut Frame, area: Rect) {
+        let [spec, rest] =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
+        let keys = Line::styled(" e edit · enter start · s stop ", Style::new().fg(MUTED));
+        let Some(run) = &self.live else {
+            let block = ui::block(" Next live run ").title_bottom(keys);
+            frame.render_widget(Paragraph::new(self.live_spec.as_str()).block(block), spec);
+            let hint = Paragraph::new(
+                "No live run yet. e writes one and enter starts it, as a process of its own that \
+                 goes on when Quantika quits. --paper fills orders on the simulator; otherwise \
+                 Binance's testnet takes them, with QUANTIKA_BINANCE_KEY and \
+                 QUANTIKA_BINANCE_SECRET_FILE, and --mainnet trades real money.",
+            )
+            .wrap(Wrap { trim: true })
+            .style(Style::new().fg(MUTED));
+            frame.render_widget(hint.block(ui::block(" Live ")), rest);
+            return;
+        };
+
+        let mut title = vec![Span::raw(" Live · ")];
+        title.push(match run.running {
+            true => Span::styled(
+                format!("running {}", ago((now() - run.started) as f64 / 1e9)),
+                Style::new().fg(RISE),
+            ),
+            false => Span::styled("stopped", Style::new().fg(MUTED)),
+        });
+        if let Some(lag) = run.snap.as_ref().and_then(|snap| snap.lag) {
+            title.push(Span::raw(format!(" · lag {} ms", lag / 1_000_000)));
+        }
+        title.push(Span::raw(" "));
+        let text = match run.running {
+            true => &run.spec,
+            false => &self.live_spec,
+        };
+        let block = ui::block(Line::from(title)).title_bottom(keys);
+        frame.render_widget(Paragraph::new(text.as_str()).block(block), spec);
+
+        let holdings = run.snap.as_ref().map_or(&[][..], |snap| &snap.holdings);
+        let open = run.snap.as_ref().map_or(&[][..], |snap| &snap.orders);
+        let [account, orders, curve, log] = match rest.width >= 68 + 40 {
+            true => {
+                let [left, right] =
+                    Layout::horizontal([Constraint::Length(68), Constraint::Min(30)]).areas(rest);
+                let [account, orders] =
+                    Layout::vertical([Constraint::Min(5), Constraint::Length(8)]).areas(left);
+                let [curve, log] =
+                    Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(right);
+                [account, orders, curve, log]
+            }
+            false => Layout::vertical([
+                Constraint::Length(holdings.len() as u16 + 3),
+                Constraint::Length(open.len().clamp(1, 4) as u16 + 2),
+                Constraint::Fill(1),
+                Constraint::Fill(1),
+            ])
+            .areas(rest),
+        };
+
+        let (equity, pnl) = match (&run.snap, run.start) {
+            (Some(snap), Some(start)) => (snap.equity, snap.equity - start),
+            _ => (f64::NAN, f64::NAN),
+        };
+        let title = Line::from(vec![
+            Span::raw(format!(" Account · equity {} · P&L ", money(equity))),
+            Span::styled(
+                format!("{} ", money(pnl)),
+                Style::new().fg(ui::direction_color(pnl)),
+            ),
+        ]);
+        let right = |text: String| Cell::from(Line::from(text).right_aligned());
+        let rows = holdings.iter().map(|h| {
+            Row::new([
+                Cell::from(h.symbol.clone()),
+                right(short(h.qty)),
+                right(if h.qty == 0.0 {
+                    String::new()
+                } else {
+                    short(h.entry)
+                }),
+                right(short(h.mark)),
+                Cell::from(
+                    Line::styled(money(h.pnl), Style::new().fg(ui::direction_color(h.pnl)))
+                        .right_aligned(),
+                ),
+            ])
+        });
+        let header = Row::new(["", "position", "entry", "mark", "P&L"].map(|h| right(h.into())))
+            .style(Style::new().fg(MUTED));
+        let table = Table::new(rows, [14, 12, 12, 12, 11].map(Constraint::Length))
+            .header(header)
+            .block(ui::block(title));
+        frame.render_widget(table, account);
+
+        let rows = open.iter().map(|order| {
+            let (side, color) = match order.buy {
+                true => ("buy", RISE),
+                false => ("sell", FALL),
+            };
+            Row::new([
+                Cell::from(format!("#{}", order.id)),
+                Cell::from(order.symbol.clone()),
+                Cell::from(Span::styled(side, Style::new().fg(color))),
+                right(short(order.qty)),
+                Cell::from(order.kind.clone()),
+            ])
+        });
+        let table = Table::new(rows, [6, 14, 4, 12, 20].map(Constraint::Length))
+            .block(ui::block(format!(" Open orders · {} ", open.len())));
+        frame.render_widget(table, orders);
+
+        let mut points: Vec<(f64, f64)> = (run.equity.iter())
+            .map(|&(ts, equity)| (ts as f64, equity))
+            .collect();
+        if let Some(snap) = &run.snap {
+            points.push((snap.at as f64, snap.equity));
+        }
+        let span = match (points.first(), points.last()) {
+            (Some(first), Some(last)) => (last.0 - first.0) / 1e9,
+            _ => 0.0,
+        };
+        ui::line(
+            frame,
+            curve,
+            Line::from(" Equity "),
+            &points,
+            ui::direction_color(pnl),
+            money,
+            [format!("{} ago", ago(span)), "now".into()],
+        );
+
+        let shown = log.height.saturating_sub(2) as usize;
+        let lines: Vec<Line> = (run.log[run.log.len().saturating_sub(shown)..].iter())
+            .map(|(line, error)| match error {
+                true => Line::styled(line.clone(), Style::new().fg(FALL)),
+                false => Line::from(line.clone()),
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines).block(ui::block(" Log ")), log);
+    }
 }
 
 /// `symbol`'s bars of `interval` in the catalog, the last that a chart shows, if it has them.
@@ -622,6 +845,25 @@ fn short(x: f64) -> String {
         _ => 4,
     };
     format_price(x, decimals)
+}
+
+/// Money in a column: 2 decimals, grouped by thousands, and `-` while unknown.
+fn money(x: f64) -> String {
+    match x.is_finite() {
+        true => format_price(x, 2),
+        false => "-".into(),
+    }
+}
+
+/// How long `secs` seconds is, roughly: `45 min`, `4 h`, `30 d`, `10 y`.
+fn ago(secs: f64) -> String {
+    let secs = secs as u64;
+    match secs / 3600 {
+        0 => format!("{} min", secs / 60),
+        hours @ 1..24 => format!("{hours} h"),
+        hours if hours < 365 * 24 => format!("{} d", hours / 24),
+        hours => format!("{} y", hours / (365 * 24)),
+    }
 }
 
 #[cfg(test)]
@@ -700,5 +942,73 @@ mod tests {
         );
         again.forget_run(4);
         assert_eq!(again.tabs.len(), 2);
+    }
+
+    #[test]
+    fn the_live_tab_follows_its_run_and_stops_it() {
+        use crate::live::{Holding, Snapshot};
+        use std::io::{BufRead, BufReader};
+
+        let mut monitor = Monitor::default();
+        monitor.open_chart("SPY", None);
+        let (conn, daemon) = UnixStream::pair().unwrap();
+        monitor.on_attached(Run::new(LIVE_SPEC.into()), conn);
+        assert_eq!((monitor.tabs[1].clone(), monitor.active), (Tab::Live, 0));
+        let snap = |equity, closed| Snapshot {
+            at: now(),
+            equity,
+            closed,
+            lag: Some(42_000_000),
+            holdings: vec![Holding {
+                symbol: "BTCUSDT".into(),
+                qty: 0.5,
+                entry: 50_000.0,
+                mark: 50_100.0,
+                pnl: 50.0,
+            }],
+            orders: Vec::new(),
+        };
+        monitor.on_live(Update::Snap(snap(100_000.0, false)));
+        monitor.on_live(Update::Snap(snap(100_050.0, true)));
+        monitor.on_live(Update::Said("binance feed: reconnecting".into(), true));
+        let run = monitor.live.as_ref().unwrap();
+        assert_eq!((run.start, run.equity.len()), (Some(100_000.0), 1));
+
+        // As narrow as the Monitor pane is by default.
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
+        terminal
+            .draw(|frame| monitor.draw_live(frame, frame.area()))
+            .unwrap();
+        let screen: String = (terminal.backend().buffer().content().iter())
+            .map(|cell| cell.symbol())
+            .collect();
+        for shown in [
+            "lag 42 ms",
+            "P&L 50.00",
+            "BTCUSDT",
+            "50,100",
+            "reconnecting",
+        ] {
+            assert!(screen.contains(shown), "{shown} isn't on the screen");
+        }
+
+        let s = |monitor: &mut Monitor| {
+            matches!(
+                monitor.on_key(KeyEvent::from(KeyCode::Char('s'))),
+                Cmd::StopLive
+            )
+        };
+        assert!(!s(&mut monitor), "s on a chart isn't the live run's");
+        monitor.active = 1;
+        assert!(s(&mut monitor));
+        assert_eq!(monitor.stop_live(), "Stopping the live run");
+        let mut said = String::new();
+        BufReader::new(daemon).read_line(&mut said).unwrap();
+        assert_eq!(said, "stop\n");
+        let ended = monitor.on_live(Update::Done(Ok("run #1".into())));
+        assert_eq!(ended.as_deref(), Some("The live run stopped"));
+        assert!(!monitor.live_running() && monitor.live_conn.is_none());
+        assert_eq!(monitor.stop_live(), "No live run to stop");
     }
 }

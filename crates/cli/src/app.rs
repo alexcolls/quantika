@@ -3,8 +3,11 @@
 //! app.rs, adapted: no editor, files or git.
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -33,6 +36,7 @@ use crate::claude;
 use crate::commands;
 use crate::explorer::{self, Explorer};
 use crate::keymap::{self, Action, Command, Place, Popover};
+use crate::live::{self, Run, Update};
 use crate::modal::{Modal, Then, draw_modal, draw_shell, rank};
 use crate::monitor::{self, Monitor};
 use crate::session;
@@ -74,6 +78,8 @@ const REVEAL_ROOT: &str = "Open the project in the file manager";
 const COPY_ROOT: &str = "Copy the project's path";
 /// The Runs popover's first row. The others start with their run's `#id`.
 const NEW_BACKTEST: &str = "New backtest…";
+/// The Runs popover's second row: the Live tab.
+const LIVE_RUN: &str = "Live run…";
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
 /// Seconds a status message shows, unless a key clears it first.
@@ -107,6 +113,10 @@ pub enum Event {
     },
     /// The skills the Claude conversation with this id has called, from `skills::used`.
     SkillsUsed(String, HashSet<String>),
+    /// Attached to a live run: the run so far, and the stream to send it `stop` on.
+    Attached(Run, UnixStream),
+    /// What the live run attached to says.
+    Live(Update),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -265,6 +275,16 @@ struct TextSelection {
     end: (u16, u16),
     /// Set when the mouse is released. The next draw reads the text and copies it.
     copy: bool,
+}
+
+/// Follows the live run behind `stream`, through the app's channel.
+fn attach(tx: SyncSender<Event>, stream: UnixStream) {
+    let updates = tx.clone();
+    live::attach(
+        stream,
+        move |run, conn| tx.send(Event::Attached(run, conn)).is_ok(),
+        move |update| updates.send(Event::Live(update)).is_ok(),
+    );
 }
 
 /// Highlights the text between two screen positions and returns it. It runs like text:
@@ -439,7 +459,12 @@ impl App {
             busy: None,
             spec: String::new(),
         };
+        app.monitor.live_spec = monitor::LIVE_SPEC.into();
         app.reload();
+        // A live run started earlier goes on without Quantika: follow it again.
+        if let Ok(stream) = UnixStream::connect(live::socket(app.catalog.home())) {
+            attach(app.tx.clone(), stream);
+        }
         let daily: Vec<_> = (app.explorer.series.iter())
             .filter(|s| s.interval == Interval::D1)
             .map(|s| commands::label(&s.instrument))
@@ -609,7 +634,7 @@ impl App {
                     let value = (run.metrics.iter()).find(|(n, _)| n == name);
                     stats::format(name, value.map_or(f64::NAN, |m| m.1))
                 };
-                let mut items = vec![NEW_BACKTEST.to_owned()];
+                let mut items = vec![NEW_BACKTEST.to_owned(), LIVE_RUN.to_owned()];
                 items.extend(self.runs.iter().map(|run| {
                     format!(
                         "#{:<4} {:<12} {:>9}  sharpe {:>6}  dd {:>8}  {}",
@@ -721,6 +746,11 @@ impl App {
             NEW_BACKTEST => {
                 self.keep_anchor();
                 self.backtest_prompt(self.spec.clone());
+            }
+            LIVE_RUN => {
+                self.modal = None;
+                self.monitor.open_live();
+                self.set_focus(Focus::Monitor);
             }
             _ => {
                 if let Some(id) = run_in(item) {
@@ -1172,6 +1202,17 @@ impl App {
                     self.refresh_skills();
                 }
             }
+            Event::Attached(run, conn) => {
+                self.monitor.on_attached(run, conn);
+                self.needs_draw = true;
+            }
+            Event::Live(update) => {
+                if let Some(ended) = self.monitor.on_live(update) {
+                    self.message = Some(ended);
+                    self.reload();
+                }
+                self.needs_draw = true;
+            }
         }
         if input {
             self.tend_monitor();
@@ -1329,7 +1370,79 @@ impl App {
                     then: Then::DeleteRun(id),
                 });
             }
+            Cmd::EditLive => {
+                let title = "Live: NAME --symbols binance:A,B [--interval 1m] [--paper | --mainnet] \
+                             [param=value…]";
+                self.modal = Some(Modal::input(title, &self.monitor.live_spec, Then::Live));
+            }
+            Cmd::StartLive => self.go_live(false),
+            Cmd::StopLive => self.message = Some(self.monitor.stop_live()),
         }
+    }
+
+    /// Starts the live run `monitor.live_spec` describes as a process of its own, which goes on
+    /// when Quantika quits, and follows it in the Live tab; or follows the run going, if one
+    /// is. A mainnet run starts once `confirmed`.
+    fn go_live(&mut self, confirmed: bool) {
+        self.monitor.open_live();
+        self.set_focus(Focus::Monitor);
+        if self.monitor.live_running() {
+            self.message = Some("A live run is going: s stops it".into());
+            return;
+        }
+        let home = self.catalog.home().to_owned();
+        let path = live::socket(&home);
+        if let Ok(stream) = UnixStream::connect(&path) {
+            return attach(self.tx.clone(), stream);
+        }
+        let spec = self.monitor.live_spec.clone();
+        let words: Vec<String> = spec.split_whitespace().map(str::to_owned).collect();
+        if !confirmed && words.iter().any(|word| word == "--mainnet") {
+            let title = "--mainnet trades real money. Type yes to start";
+            self.modal = Some(Modal::input(title, "", Then::Mainnet));
+            return;
+        }
+        let log = live::log(&home);
+        let started = File::create(&log).and_then(|out| {
+            std::process::Command::new(std::env::current_exe()?)
+                .arg("live")
+                .args(&words)
+                .env("QUANTIKA_HOME", &home)
+                .stdin(Stdio::null())
+                .stdout(out.try_clone()?)
+                .stderr(out)
+                // Out of the terminal's process group, so closing the terminal leaves it be.
+                .process_group(0)
+                .spawn()
+        });
+        let mut child = match started {
+            Ok(child) => child,
+            Err(err) => {
+                self.message = Some(format!("Couldn't start the live run: {err}"));
+                return;
+            }
+        };
+        // Running from now, so a second Enter doesn't start another before this one serves.
+        self.monitor.live = Some(Run::new(spec));
+        self.message = Some("Starting the live run".into());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            loop {
+                if let Ok(stream) = UnixStream::connect(&path) {
+                    attach(tx, stream);
+                    break;
+                }
+                if let Ok(Some(_)) = child.try_wait() {
+                    let said = fs::read_to_string(&log).unwrap_or_default();
+                    let why = said.lines().last().unwrap_or("it ended at once");
+                    let why = why.strip_prefix("quantika-cli: ").unwrap_or(why);
+                    let _ = tx.send(Event::Live(Update::Done(Err(why.to_owned()))));
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = child.wait(); // Not to leave a zombie while the app runs.
+        });
     }
 
     /// Keys handled before the focused pane sees them, including the Terminal pane.
@@ -1800,6 +1913,14 @@ impl App {
                     self.set_focus(Focus::Monitor);
                 }
             }
+            Then::Live => {
+                if !value.trim().is_empty() {
+                    self.monitor.live_spec = value.trim().to_owned();
+                    self.go_live(false);
+                }
+            }
+            Then::Mainnet if value.trim() == "yes" => self.go_live(true),
+            Then::Mainnet => self.message = Some("Not started".into()),
             Then::DeleteRun(id) => {
                 self.catalog.delete_run(id).map_err(text)?;
                 self.monitor.forget_run(id);
@@ -2233,10 +2354,18 @@ impl App {
         )
     }
 
-    /// The job running, which opens the Runs popover, then the version, which opens the
-    /// Project's.
+    /// The job running and the live run, which open the Runs popover, then the version, which
+    /// opens the Project's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
+        if let Some(run) = self.monitor.live.as_ref().filter(|run| run.running) {
+            let name = run.spec.split_whitespace().next().unwrap_or_default();
+            let style = Style::new().fg(theme::RISE);
+            spans.push((
+                Span::styled(format!(" ● live {name}"), style),
+                Popover::Runs,
+            ));
+        }
         if let Some(busy) = &self.busy {
             let style = Style::new().fg(theme::NOTE);
             spans.push((Span::styled(format!(" ⟳ {busy}…"), style), Popover::Runs));

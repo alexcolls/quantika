@@ -101,7 +101,7 @@ pub const COMMANDS: &[Command] = &[
     keys("Show every command", "F1", Here, &[(F(1), NONE)]),
     popover("Project: switch, open, new tab or window", Popover::Project),
     popover("Show the keys for the focused pane", Popover::Keys),
-    popover("Runs: backtest, or open a run", Popover::Runs),
+    popover("Runs: backtest, open a run, or go live", Popover::Runs),
     popover("Claude: new tabs, model and effort", Popover::Claude),
     popover(
         "Skills: every agent's, on or off, into a tab",
@@ -336,6 +336,24 @@ pub const COMMANDS: &[Command] = &[
         &[(Char('x'), NONE)],
     ),
     keys(
+        "Monitor: edit the live run and start it",
+        "e",
+        Pane(Focus::Monitor),
+        &[(Char('e'), NONE)],
+    ),
+    keys(
+        "Monitor: start the live run, or follow the one going",
+        "Enter",
+        Pane(Focus::Monitor),
+        &[(Enter, NONE)],
+    ),
+    keys(
+        "Monitor: stop the live run, which keeps it",
+        "s",
+        Pane(Focus::Monitor),
+        &[(Char('s'), NONE)],
+    ),
+    keys(
         "Monitor pane: next tab",
         "Shift+→",
         Pane(Focus::Monitor),
@@ -347,7 +365,7 @@ pub const COMMANDS: &[Command] = &[
 pub const FOOTER: [(&str, &str); 7] = [
     ("Project", "Project: switch, open, new tab or window"),
     ("Keys", "Show the keys for the focused pane"),
-    ("Runs", "Runs: backtest, or open a run"),
+    ("Runs", "Runs: backtest, open a run, or go live"),
     ("Claude", "Claude: new tabs, model and effort"),
     ("Skills", "Skills: every agent's, on or off, into a tab"),
     ("Layout", "Layout: panes, zoom and quotes"),

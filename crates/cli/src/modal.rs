@@ -38,6 +38,10 @@ pub enum Then {
     Backtest,
     /// A symbol to chart in a new Monitor tab.
     Chart,
+    /// A live run's command line, to start.
+    Live,
+    /// `yes`, to start a live run that trades real money.
+    Mainnet,
     DeleteRun(i64),
     /// F1's list: run the picked command.
     Command,
