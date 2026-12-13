@@ -1,11 +1,15 @@
 //! The engine: one loop that takes events in time order, fills orders, keeps the account and
-//! runs the strategy. A backtest feeds it a [`Replay`]; live trading will feed it a channel's
-//! events, through the same [`Engine::on_event`].
+//! runs the strategy. A backtest feeds it a [`Replay`], and a live run a channel's events,
+//! through the same [`Engine::on_event`].
+
+use std::borrow::Cow;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use quantika_core::num::SCALE;
 use quantika_core::{
     Bar, Event, Fill, Instrument, InstrumentId, Interval, Money, Order, OrderId, OrderKind, Price,
-    Qty, Side, Ts,
+    Qty, Quote, Side, Trade, Ts,
 };
 
 use crate::portfolio::Portfolio;
@@ -19,7 +23,19 @@ pub trait Strategy {
     fn on_start(&mut self, _ctx: &mut Ctx) {}
     /// Bar `bar` of `id` has closed: `ctx.now()` is its close.
     fn on_bar(&mut self, ctx: &mut Ctx, id: InstrumentId, bar: &Bar);
+    /// A new best bid and offer of `id`. Live only, until ticks are recorded.
+    fn on_quote(&mut self, _ctx: &mut Ctx, _id: InstrumentId, _quote: &Quote) {}
+    /// A trade on `id`'s market. Live only, until ticks are recorded.
+    fn on_trade(&mut self, _ctx: &mut Ctx, _id: InstrumentId, _trade: &Trade) {}
     fn on_fill(&mut self, _ctx: &mut Ctx, _fill: &Fill) {}
+}
+
+/// Where a live run's orders go: a venue's connection. What becomes of them comes back as
+/// [`Event::Fill`] and [`Event::Closed`]. Backtests and paper runs have none: the simulator
+/// fills their orders.
+pub trait Venue {
+    fn submit(&mut self, order: &Order, instrument: &Instrument);
+    fn cancel(&mut self, order: &Order, instrument: &Instrument);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,12 +91,18 @@ pub struct Ctx<'a> {
     now: Ts,
     interval: Interval,
     instruments: Vec<Instrument>,
-    series: Vec<&'a [Bar]>,
+    /// Each instrument's bars: the setup's, borrowed, and copied once live bars come after them.
+    series: Vec<Cow<'a, [Bar]>>,
     /// How many of each instrument's bars have come.
     seen: Vec<usize>,
+    quotes: Vec<Quote>,
     traded: Vec<InstrumentId>,
     portfolio: Portfolio,
+    /// The open orders, which it also fills when there is no live venue.
     venue: SimVenue,
+    live: Option<Box<dyn Venue>>,
+    /// While true, orders are turned down: the strategy is catching up on history.
+    warming: bool,
     config: Config,
     next_order: u64,
 }
@@ -130,11 +152,18 @@ impl<'a> Ctx<'a> {
             now: 0,
             interval: setup.interval,
             instruments: setup.instruments.clone(),
-            series: setup.series.clone(),
+            series: setup
+                .series
+                .iter()
+                .map(|bars| Cow::Borrowed(*bars))
+                .collect(),
             seen: vec![0; n],
+            quotes: vec![Quote::default(); n],
             traded: setup.traded.clone(),
             portfolio,
             venue: SimVenue::new(n, setup.config.slippage_ticks, setup.config.fees),
+            live: None,
+            warming: false,
             config: setup.config.clone(),
             next_order: 0,
         })
@@ -163,8 +192,13 @@ impl<'a> Ctx<'a> {
     }
 
     /// `id`'s bars up to the one that closed last: never one from the future.
-    pub fn bars(&self, id: InstrumentId) -> &'a [Bar] {
+    pub fn bars(&self, id: InstrumentId) -> &[Bar] {
         &self.series[id.index()][..self.seen[id.index()]]
+    }
+
+    /// `id`'s last best bid and offer, once a live feed has sent one.
+    pub fn quote(&self, id: InstrumentId) -> Option<Quote> {
+        Some(self.quotes[id.index()]).filter(|quote| quote.ts != 0)
     }
 
     pub fn position(&self, id: InstrumentId) -> Qty {
@@ -189,9 +223,19 @@ impl<'a> Ctx<'a> {
         self.venue.open(id)
     }
 
-    /// Whether order `id` was still open.
+    /// Whether order `id` was still open. A live venue is asked to cancel it, and it stays open
+    /// until the venue says it's gone, as it may fill first.
     pub fn cancel(&mut self, id: OrderId) -> bool {
-        self.venue.cancel(id)
+        let Some(live) = &mut self.live else {
+            return self.venue.cancel(id);
+        };
+        match self.venue.find(id) {
+            Some(order) => {
+                live.cancel(order, &self.instruments[order.inst.index()]);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Places an order, if the risk limits allow it. Quantities round down to the lot, and
@@ -203,6 +247,9 @@ impl<'a> Ctx<'a> {
         qty: Qty,
         kind: OrderKind,
     ) -> Result<OrderId, Reject> {
+        if self.warming {
+            return Err(Reject::WarmingUp);
+        }
         let i = inst.index();
         let instrument = &self.instruments[i];
         let qty = match self.config.fractional {
@@ -245,16 +292,19 @@ impl<'a> Ctx<'a> {
             return Err(Reject::Leverage { gross, equity });
         }
         self.next_order += 1;
-        let id = OrderId(self.next_order);
-        self.venue.submit(Order {
-            id,
+        let order = Order {
+            id: OrderId(self.next_order),
             inst,
             side,
             qty,
             kind,
             ts: self.now,
-        });
-        Ok(id)
+        };
+        if let Some(live) = &mut self.live {
+            live.submit(&order, &self.instruments[i]);
+        }
+        self.venue.submit(order);
+        Ok(order.id)
     }
 
     /// A market order that takes `id`'s position, with what's already ordered, to `weight` of
@@ -290,6 +340,8 @@ pub struct Engine<'a, S> {
     ctx: Ctx<'a>,
     fills: Vec<Fill>,
     equity: Vec<(Ts, f64)>,
+    /// The close time of the last bar: equity is sampled when it moves on.
+    moment: Option<Ts>,
     /// Equity points with a position open.
     exposed: u64,
     events: u64,
@@ -304,6 +356,7 @@ impl<'a, S: Strategy> Engine<'a, S> {
             ctx,
             fills: Vec::new(),
             equity: Vec::new(),
+            moment: None,
             exposed: 0,
             events: 0,
         })
@@ -311,35 +364,81 @@ impl<'a, S: Strategy> Engine<'a, S> {
 
     /// Handles one event. Events must come in time order.
     pub fn on_event(&mut self, event: Event) {
-        let Event::Bar { id, ts, bar } = event;
-        if self.events == 0 {
-            self.equity.push((ts, self.ctx.equity())); // Where it started.
-        } else if ts != self.ctx.now {
-            self.sample(); // Every event of the last moment is in.
-        }
         self.events += 1;
-        self.ctx.now = ts;
+        self.ctx.now = event.ts();
+        match event {
+            Event::Bar { id, ts, bar } => self.on_bar(id, ts, bar),
+            Event::Quote { id, quote } => {
+                self.ctx.quotes[id.index()] = quote;
+                self.strategy.on_quote(&mut self.ctx, id, &quote);
+            }
+            Event::Trade { id, trade } => {
+                self.ctx.portfolio.mark(id, trade.price);
+                self.strategy.on_trade(&mut self.ctx, id, &trade);
+            }
+            Event::Fill(fill) => {
+                self.ctx.venue.filled(&fill);
+                self.fills.push(fill);
+                self.ctx.portfolio.apply(&fill);
+                self.strategy.on_fill(&mut self.ctx, &fill);
+            }
+            Event::Closed { order, .. } => {
+                self.ctx.venue.cancel(order);
+            }
+        }
+    }
+
+    fn on_bar(&mut self, id: InstrumentId, ts: Ts, bar: Bar) {
         let i = id.index();
+        if self.ctx.seen[i] == self.ctx.series[i].len() {
+            // A live bar, past the history. One the history has already is dropped.
+            if (self.ctx.series[i].last()).is_some_and(|last| last.ts >= bar.ts) {
+                return;
+            }
+            self.ctx.series[i].to_mut().push(bar);
+        }
+        match self.moment {
+            None => self.equity.push((ts, self.ctx.equity())), // Where it started.
+            Some(moment) if moment != ts => self.sample(),     // Every event of the last one is in.
+            Some(_) => {}
+        }
+        self.moment = Some(ts);
         self.ctx.seen[i] += 1;
         debug_assert_eq!(self.ctx.series[i].get(self.ctx.seen[i] - 1), Some(&bar));
 
-        // Orders placed on earlier bars fill on this one, before the strategy sees it.
-        let start = self.fills.len();
-        self.ctx
-            .venue
-            .on_bar(&self.ctx.instruments[i], &bar, &mut self.fills);
-        for k in start..self.fills.len() {
-            let fill = self.fills[k];
-            self.ctx.portfolio.apply(&fill);
-            self.strategy.on_fill(&mut self.ctx, &fill);
+        if self.ctx.live.is_none() {
+            // Orders placed on earlier bars fill on this one, before the strategy sees it.
+            let start = self.fills.len();
+            self.ctx
+                .venue
+                .on_bar(&self.ctx.instruments[i], &bar, &mut self.fills);
+            for k in start..self.fills.len() {
+                let fill = self.fills[k];
+                self.ctx.portfolio.apply(&fill);
+                self.strategy.on_fill(&mut self.ctx, &fill);
+            }
         }
         self.ctx.portfolio.mark(id, bar.close);
         self.strategy.on_bar(&mut self.ctx, id, &bar);
     }
 
     fn sample(&mut self) {
-        self.equity.push((self.ctx.now, self.ctx.equity()));
-        self.exposed += u64::from(self.ctx.portfolio.exposed());
+        if let Some(moment) = self.moment {
+            self.equity.push((moment, self.ctx.equity()));
+            self.exposed += u64::from(self.ctx.portfolio.exposed());
+        }
+    }
+
+    /// Runs `events` through so the strategy's indicators are ready, without letting it trade:
+    /// its orders are turned down with [`Reject::WarmingUp`], and the report starts after.
+    pub fn warm_up(&mut self, events: impl Iterator<Item = Event>) {
+        self.ctx.warming = true;
+        events.for_each(|event| self.on_event(event));
+        self.ctx.warming = false;
+        self.equity.clear();
+        self.moment = None;
+        self.exposed = 0;
+        self.events = 0;
     }
 
     pub fn strategy(&self) -> &S {
@@ -347,9 +446,7 @@ impl<'a, S: Strategy> Engine<'a, S> {
     }
 
     pub fn finish(mut self) -> Report {
-        if self.events > 0 {
-            self.sample();
-        }
+        self.sample();
         let portfolio = &self.ctx.portfolio;
         let points = self.equity.len().saturating_sub(1).max(1);
         let metrics = stats::metrics(
@@ -375,6 +472,41 @@ pub fn backtest<S: Strategy>(strategy: S, setup: &Setup) -> Result<Report, Strin
     let mut engine = Engine::new(strategy, setup)?;
     for event in Replay::new(&setup.series, setup.interval) {
         engine.on_event(event);
+    }
+    Ok(engine.finish())
+}
+
+/// Sees the account after each event of a live run, and every quarter second with none. The
+/// run ends when it returns false.
+pub type Watch<'w> = Box<dyn FnMut(&Ctx, Option<&Event>) -> bool + 'w>;
+
+/// What a live run takes.
+pub struct Live<'w> {
+    /// Market events and the venue's reports, as they come.
+    pub events: Receiver<Event>,
+    /// Where orders go. With none, the simulator fills them, as in a backtest: paper trading.
+    pub venue: Option<Box<dyn Venue>>,
+    /// The run also ends when the events stop.
+    pub watch: Watch<'w>,
+}
+
+/// Runs `strategy` on live events, once it has warmed up on `setup`'s bars.
+pub fn live<S: Strategy>(strategy: S, setup: &Setup, mut live: Live) -> Result<Report, String> {
+    let mut engine = Engine::new(strategy, setup)?;
+    engine.warm_up(Replay::new(&setup.series, setup.interval));
+    engine.ctx.live = live.venue;
+    loop {
+        let event = match live.events.recv_timeout(Duration::from_millis(250)) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Some(event) = event {
+            engine.on_event(event);
+        }
+        if !(live.watch)(&engine.ctx, event.as_ref()) {
+            break;
+        }
     }
     Ok(engine.finish())
 }
@@ -565,6 +697,98 @@ mod tests {
         let held = quantika_core::notional(Price::from_f64(57.125), qty, 1);
         assert_eq!(report.fills[0].qty, qty);
         assert_eq!(report.equity.last().unwrap().1, (cash + held).to_f64());
+    }
+
+    /// A venue that keeps what it was sent.
+    struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<Order>>>);
+
+    impl Venue for Recorder {
+        fn submit(&mut self, order: &Order, _: &Instrument) {
+            self.0.borrow_mut().push(*order);
+        }
+        fn cancel(&mut self, _: &Order, _: &Instrument) {}
+    }
+
+    #[test]
+    fn live_runs_warm_up_on_history_then_trade_through_their_venue() {
+        let history = bars(&[(100.0, 100.0, 100.0, 100.0); 3]);
+        let bar = |day: i64| Event::Bar {
+            id: InstrumentId(0),
+            ts: (day + 1) * DAY,
+            bar: Bar {
+                ts: day * DAY,
+                ..history[0]
+            },
+        };
+        let fill = |qty: f64| {
+            Event::Fill(Fill {
+                order: OrderId(1),
+                inst: InstrumentId(0),
+                ts: 4 * DAY + 1,
+                side: Side::Buy,
+                price: Price::from_f64(100.0),
+                qty: Qty::from_f64(qty),
+                fee: Money::ZERO,
+            })
+        };
+        let (tx, events) = std::sync::mpsc::channel();
+        for event in [
+            bar(2), // The history's last bar again: dropped.
+            bar(3),
+            bar(4),
+            fill(200.0),
+            fill(300.0),
+            bar(5),
+            Event::Trade {
+                id: InstrumentId(0),
+                trade: Trade {
+                    ts: 6 * DAY + 1,
+                    price: Price::from_f64(110.0),
+                    qty: Qty::from_f64(1.0),
+                },
+            },
+        ] {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        let sent = std::rc::Rc::default();
+        let mut tried = Vec::new();
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
+            tried.push((ctx.bars(id).len(), ctx.target_weight(id, 0.5)));
+        });
+        let mut watched = 0;
+        let report = live(
+            script,
+            &setup(vec![&history], Config::default()),
+            Live {
+                events,
+                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent)))),
+                watch: Box::new(|_, _| {
+                    watched += 1;
+                    true
+                }),
+            },
+        )
+        .unwrap();
+        let warming = Err(Reject::WarmingUp);
+        assert_eq!(
+            tried,
+            [
+                (1, warming),
+                (2, warming),
+                (3, warming),
+                (4, Ok(Some(OrderId(1)))),
+                (5, Ok(None)), // Already ordered.
+                (6, Ok(None)), // Filled.
+            ]
+        );
+        let sent = sent.borrow();
+        assert_eq!((sent.len(), sent[0].qty), (1, Qty::from_f64(500.0)));
+        assert_eq!(report.fills.len(), 2);
+        assert_eq!(report.events, 7);
+        assert_eq!(watched, 7);
+        // 50,000 in cash and 500 marked at the last trade, 110.
+        assert_eq!(report.equity.last().unwrap().1, 105_000.0);
     }
 
     #[test]

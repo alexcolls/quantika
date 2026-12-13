@@ -62,6 +62,21 @@ impl SimVenue {
         false
     }
 
+    pub fn find(&self, id: OrderId) -> Option<&Order> {
+        self.orders.iter().flatten().find(|order| order.id == id)
+    }
+
+    /// Takes a venue's fill off what is left of its order, which goes once nothing is.
+    pub fn filled(&mut self, fill: &Fill) {
+        let orders = &mut self.orders[fill.inst.index()];
+        if let Some(at) = orders.iter().position(|order| order.id == fill.order) {
+            orders[at].qty -= fill.qty;
+            if orders[at].qty.0 <= 0 {
+                orders.remove(at);
+            }
+        }
+    }
+
     pub fn open(&self, inst: InstrumentId) -> &[Order] {
         &self.orders[inst.index()]
     }

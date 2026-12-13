@@ -7,7 +7,7 @@ pub mod order;
 pub mod time;
 
 pub use instrument::{AssetClass, Instrument, InstrumentId};
-pub use market::{Bar, Event};
+pub use market::{Bar, Event, Quote, Trade};
 pub use num::{Money, Price, Qty, notional};
 pub use order::{Fill, Order, OrderId, OrderKind, Side};
 pub use time::{Interval, Ts};

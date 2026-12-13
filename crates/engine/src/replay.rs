@@ -77,6 +77,7 @@ mod tests {
         let order: Vec<(u32, Ts)> = Replay::new(&[&a, &b, &c], Interval::D1)
             .map(|event| match event {
                 Event::Bar { id, ts, .. } => (id.0, ts / DAY),
+                other => panic!("a replay of bars sent {other:?}"),
             })
             .collect();
         assert_eq!(order, [(0, 1), (1, 1), (1, 2), (0, 3), (0, 4), (1, 4)]);

@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::instrument::InstrumentId;
 use crate::num::{Price, Qty};
+use crate::order::{Fill, OrderId};
 use crate::time::Ts;
 
 /// One bar, as stored on disk: 48 bytes, read zero-copy from a memory map. `ts` is when the bar
@@ -19,17 +20,57 @@ pub struct Bar {
     pub volume: Qty,
 }
 
-/// What the engine reacts to. Trades, quotes and book updates join when live feeds produce them.
+/// The best bid and offer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quote {
+    pub ts: Ts,
+    pub bid: Price,
+    pub bid_qty: Qty,
+    pub ask: Price,
+    pub ask_qty: Qty,
+}
+
+/// A trade on the market, anyone's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trade {
+    pub ts: Ts,
+    pub price: Price,
+    pub qty: Qty,
+}
+
+/// What the engine reacts to: market data, and what venues say of our orders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     /// A bar of instrument `id` that closed at `ts`.
-    Bar { id: InstrumentId, ts: Ts, bar: Bar },
+    Bar {
+        id: InstrumentId,
+        ts: Ts,
+        bar: Bar,
+    },
+    Quote {
+        id: InstrumentId,
+        quote: Quote,
+    },
+    Trade {
+        id: InstrumentId,
+        trade: Trade,
+    },
+    /// One of our orders filled, in part or whole.
+    Fill(Fill),
+    /// One of our orders left the book: filled, canceled, expired, or turned down by its venue.
+    Closed {
+        order: OrderId,
+        ts: Ts,
+    },
 }
 
 impl Event {
     pub fn ts(&self) -> Ts {
         match self {
-            Event::Bar { ts, .. } => *ts,
+            Event::Bar { ts, .. } | Event::Closed { ts, .. } => *ts,
+            Event::Quote { quote, .. } => quote.ts,
+            Event::Trade { trade, .. } => trade.ts,
+            Event::Fill(fill) => fill.ts,
         }
     }
 }

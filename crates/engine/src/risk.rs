@@ -35,6 +35,8 @@ pub enum Reject {
         equity: f64,
     },
     OrderValue(f64),
+    /// The strategy is catching up on history before a live run.
+    WarmingUp,
 }
 
 impl fmt::Display for Reject {
@@ -50,6 +52,7 @@ impl fmt::Display for Reject {
                 )
             }
             Reject::OrderValue(value) => write!(f, "order value {value:.2} is past the limit"),
+            Reject::WarmingUp => write!(f, "still warming up on history"),
         }
     }
 }
