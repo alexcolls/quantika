@@ -1,0 +1,542 @@
+//! What the commands do, for the command line and the TUI alike.
+
+use std::time::{Duration, Instant};
+
+use quantika_core::time::{DAY, MINUTE, fmt_date, now, parse_date};
+use quantika_core::{AssetClass, Bar, Instrument, InstrumentId, Interval, Price, Qty, Ts};
+use quantika_data::{Catalog, NewRun, Series, yahoo};
+use quantika_engine::{Config, Fees, Limits, Replay, Report, Setup, stats};
+
+fn text<E: ToString>(err: E) -> String {
+    err.to_string()
+}
+
+/// Brings `symbol`'s `interval` bars from Yahoo into the catalog. Daily and weekly series are
+/// fetched whole, from `from` or the start, and replace what was there, as a dividend adjusts
+/// all the bars before it. Intraday ones, which Yahoo keeps only weeks of, are added to from
+/// where they end. Returns what it did.
+pub fn fetch(
+    catalog: &Catalog,
+    symbol: &str,
+    interval: Interval,
+    from: Option<Ts>,
+) -> Result<String, String> {
+    let whole = matches!(interval, Interval::D1 | Interval::W1);
+    let known = catalog.instrument(symbol, yahoo::VENUE).map_err(text)?;
+    let last = match &known {
+        Some((id, _)) if !whole => catalog
+            .series_of(*id, interval)
+            .map_err(text)?
+            .map(|s| s.last),
+        _ => None,
+    };
+    let start = from.or(last).unwrap_or(0);
+    let history = yahoo::history(symbol, interval, start, now())?;
+    let id = catalog.put_instrument(&history.instrument).map_err(text)?;
+    if history.bars.is_empty() {
+        return Ok(format!("{symbol} {}: no new bars", interval.name()));
+    }
+    let count = catalog
+        .save_bars(id, interval, &history.bars, yahoo::VENUE, whole)
+        .map_err(text)?;
+    let series = catalog
+        .series_of(id, interval)
+        .map_err(text)?
+        .ok_or("series not saved")?;
+    Ok(format!(
+        "{symbol} {}: {} bars fetched, {count} kept, {} to {}",
+        interval.name(),
+        history.bars.len(),
+        fmt_date(series.first),
+        fmt_date(series.last)
+    ))
+}
+
+/// A backtest, as `NAME --symbols A,B [options] [param=value…]` gives it.
+#[derive(Debug, PartialEq)]
+pub struct Spec {
+    pub strategy: String,
+    pub symbols: Vec<String>,
+    pub interval: Interval,
+    pub from: Option<Ts>,
+    pub to: Option<Ts>,
+    pub config: Config,
+    pub params: Vec<(String, f64)>,
+}
+
+pub const BACKTEST_USAGE: &str =
+    "backtest NAME --symbols A,B [--interval 1d] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+         [--cash 100000] [--base USD] [--fee-bps 0] [--fee-unit 0] [--fee-min 0]
+         [--slippage TICKS] [--leverage 1] [--short] [--fractional] [param=value…]";
+
+pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
+    let mut words = words.iter();
+    let strategy = words.next().ok_or("which strategy?")?.clone();
+    let mut spec = Spec {
+        strategy,
+        symbols: Vec::new(),
+        interval: Interval::D1,
+        from: None,
+        to: None,
+        config: Config::default(),
+        params: Vec::new(),
+    };
+    let mut fees = Fees::default();
+    let mut limits = Limits::default();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+        let number = |text: &String| {
+            text.parse::<f64>()
+                .map_err(|_| format!("{word}: {text} isn't a number"))
+        };
+        let date = |text: &String| {
+            parse_date(text).ok_or_else(|| format!("{word}: {text} isn't a YYYY-MM-DD date"))
+        };
+        match word.as_str() {
+            "--symbols" => {
+                let list = value()?;
+                spec.symbols = list
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            "--interval" => {
+                let name = value()?;
+                spec.interval = Interval::parse(name)
+                    .ok_or_else(|| format!("no interval {name}: {}", intervals()))?;
+            }
+            "--from" => spec.from = Some(date(value()?)?),
+            "--to" => spec.to = Some(date(value()?)?),
+            "--cash" => spec.config.cash = number(value()?)?,
+            "--base" => spec.config.base = value()?.to_uppercase(),
+            "--fee-bps" => fees.bps = number(value()?)?,
+            "--fee-unit" => fees.per_unit = number(value()?)?,
+            "--fee-min" => fees.min = number(value()?)?,
+            "--slippage" => spec.config.slippage_ticks = number(value()?)? as i64,
+            "--leverage" => limits.max_leverage = number(value()?)?,
+            "--short" => limits.allow_short = true,
+            "--fractional" => spec.config.fractional = true,
+            param => {
+                let (name, value) = param.split_once('=').ok_or_else(|| {
+                    format!("{param}? options start with -- and parameters are name=value")
+                })?;
+                spec.params.push((
+                    name.to_owned(),
+                    value
+                        .parse()
+                        .map_err(|_| format!("{param}: {value} isn't a number"))?,
+                ));
+            }
+        }
+    }
+    if spec.symbols.is_empty() {
+        return Err("which symbols? --symbols A,B".into());
+    }
+    spec.config.fees = fees;
+    spec.config.limits = limits;
+    Ok(spec)
+}
+
+fn intervals() -> String {
+    Interval::ALL.map(|i| i.name()).join(", ")
+}
+
+/// A finished backtest.
+pub struct Ran {
+    pub id: i64,
+    pub report: Report,
+    pub elapsed: Duration,
+    /// What it did on the way, like fetching an FX rate.
+    pub notes: Vec<String>,
+}
+
+/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
+pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
+    let spec = parse_spec(words)?;
+    let entry = quantika_strategies::find(&spec.strategy).ok_or_else(|| {
+        let names: Vec<_> = quantika_strategies::ALL.iter().map(|e| e.name).collect();
+        format!(
+            "no strategy {}: there are {}",
+            spec.strategy,
+            names.join(", ")
+        )
+    })?;
+    let interval = spec.interval;
+    let mut notes = Vec::new();
+    let mut found: Vec<(i64, Instrument)> = Vec::new();
+    for symbol in &spec.symbols {
+        let known = catalog.instrument(symbol, yahoo::VENUE).map_err(text)?;
+        let have = match &known {
+            Some((id, _)) => catalog.series_of(*id, interval).map_err(text)?.is_some(),
+            None => false,
+        };
+        match known {
+            Some(pair) if have => found.push(pair),
+            _ => {
+                return Err(format!(
+                    "no {} bars of {symbol}: quantika-cli fetch {symbol} --interval {}",
+                    interval.name(),
+                    interval.name()
+                ));
+            }
+        }
+    }
+    let traded = found.len();
+    // Each other currency's rate to the base, fetched if need be.
+    let mut fx = Vec::new();
+    let mut currencies: Vec<String> = found.iter().map(|(_, i)| i.currency.clone()).collect();
+    currencies.dedup();
+    for currency in currencies {
+        if currency == spec.config.base || fx.iter().any(|(c, _)| *c == currency) {
+            continue;
+        }
+        let symbol = yahoo::fx_symbol(&currency, &spec.config.base);
+        let mut pair = catalog.instrument(&symbol, yahoo::VENUE).map_err(text)?;
+        let have = match &pair {
+            Some((id, _)) => catalog.series_of(*id, interval).map_err(text)?.is_some(),
+            None => false,
+        };
+        if !have {
+            notes.push(fetch(catalog, &symbol, interval, None)?);
+            pair = catalog.instrument(&symbol, yahoo::VENUE).map_err(text)?;
+        }
+        let pair =
+            pair.ok_or_else(|| format!("no {symbol} to value {currency} in {}", spec.config.base))?;
+        fx.push((currency, InstrumentId(found.len() as u32)));
+        found.push(pair);
+    }
+
+    let maps: Vec<Series> = (found.iter())
+        .map(|(id, _)| catalog.open_series(*id, interval).map_err(text))
+        .collect::<Result<_, _>>()?;
+    let (from, to) = (spec.from.unwrap_or(Ts::MIN), spec.to.unwrap_or(Ts::MAX));
+    let series: Vec<&[Bar]> = (maps.iter())
+        .map(|map| {
+            let bars = map.bars();
+            let start = bars.partition_point(|bar| bar.ts < from);
+            let end = bars.partition_point(|bar| bar.ts < to);
+            &bars[start..end.max(start)]
+        })
+        .collect();
+    let instruments: Vec<Instrument> = (found.into_iter().enumerate())
+        .map(|(i, (_, instrument))| Instrument {
+            id: InstrumentId(i as u32),
+            ..instrument
+        })
+        .collect();
+    let setup = Setup {
+        traded: (0..traded as u32).map(InstrumentId).collect(),
+        instruments,
+        series,
+        interval,
+        fx,
+        config: spec.config,
+    };
+    let started = Instant::now();
+    let report = entry.backtest(&setup, &spec.params)?;
+    let elapsed = started.elapsed();
+    let (Some(&(first, _)), Some(&(last, _))) = (report.equity.first(), report.equity.last())
+    else {
+        return Err("no bars in that range".into());
+    };
+    let fills: Vec<_> = (report.fills.iter())
+        .map(|fill| (*fill, setup.instruments[fill.inst.index()].symbol.as_str()))
+        .collect();
+    let id = catalog
+        .save_run(&NewRun {
+            strategy: entry.name,
+            spec: &words.join(" "),
+            from: first,
+            to: last,
+            metrics: &report.metrics,
+            equity: &thin(&report.equity, 4000),
+            fills: &fills,
+        })
+        .map_err(text)?;
+    Ok(Ran {
+        id,
+        report,
+        elapsed,
+        notes,
+    })
+}
+
+/// At most about `most` of `points`, evenly spaced, always with the last.
+fn thin(points: &[(Ts, f64)], most: usize) -> Vec<(Ts, f64)> {
+    let step = points.len().div_ceil(most.max(1)).max(1);
+    let mut kept: Vec<_> = points.iter().step_by(step).copied().collect();
+    if let Some(&last) = points.last()
+        && kept.last() != Some(&last)
+    {
+        kept.push(last);
+    }
+    kept
+}
+
+/// The report as rows of text.
+pub fn report_text(ran: &Ran) -> String {
+    let mut out = String::new();
+    for note in &ran.notes {
+        out += &format!("{note}\n");
+    }
+    for (name, value) in &ran.report.metrics {
+        out += &format!("{name:>18}  {}\n", stats::format(name, *value));
+    }
+    let seconds = ran.elapsed.as_secs_f64();
+    out += &format!(
+        "{:>18}  {} events in {:.1} ms, {:.1} M/s, {} fills, run #{}\n",
+        "engine",
+        ran.report.events,
+        seconds * 1000.0,
+        ran.report.events as f64 / seconds.max(1e-9) / 1e6,
+        ran.report.fills.len(),
+        ran.id
+    );
+    out
+}
+
+/// The catalog's series, one a line.
+pub fn ls(catalog: &Catalog) -> Result<String, String> {
+    let series = catalog.series().map_err(text)?;
+    if series.is_empty() {
+        return Ok("no series yet: quantika-cli fetch SPY".into());
+    }
+    let mut out = format!(
+        "{:<12} {:<4} {:>8}  {:<10}  {:<10}  {:<4} {:<7} {}\n",
+        "symbol", "int", "bars", "first", "last", "ccy", "class", "name"
+    );
+    for s in series {
+        out += &format!(
+            "{:<12} {:<4} {:>8}  {}  {}  {:<4} {:<7} {}\n",
+            s.instrument.symbol,
+            s.interval.name(),
+            s.count,
+            fmt_date(s.first),
+            fmt_date(s.last),
+            s.instrument.currency,
+            s.instrument.asset_class.name(),
+            s.instrument.name
+        );
+    }
+    Ok(out)
+}
+
+/// The registry's strategies and their parameters.
+pub fn strategies() -> String {
+    (quantika_strategies::ALL.iter())
+        .map(|e| format!("{:<10} {}  {}\n", e.name, e.about, e.usage()))
+        .collect()
+}
+
+/// How fast the engine runs: `instruments` random walks of `bars` minute bars each, through a
+/// bare replay and then through `sma_cross`. In memory, which a memory-mapped series in the page
+/// cache reads as fast as.
+pub fn bench(instruments: usize, bars: usize) -> String {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move || {
+        // xorshift64*
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        (seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let start = 1_600_000_000 * quantika_core::time::SECOND;
+    let series: Vec<Vec<Bar>> = (0..instruments)
+        .map(|_| {
+            let mut price = 100.0;
+            (0..bars)
+                .map(|i| {
+                    let open = price;
+                    price *= 1.0 + (random() - 0.5) * 0.004;
+                    let (high, low) = (open.max(price) * 1.0005, open.min(price) * 0.9995);
+                    let p = Price::from_f64;
+                    Bar {
+                        ts: start + i as Ts * MINUTE,
+                        open: p(open),
+                        high: p(high),
+                        low: p(low),
+                        close: p(price),
+                        volume: Qty::from_f64(100.0),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let slices: Vec<&[Bar]> = series.iter().map(Vec::as_slice).collect();
+    let events = instruments * bars;
+
+    let started = Instant::now();
+    let checksum: i64 = Replay::new(&slices, Interval::M1)
+        .map(|event| event.ts() & 1)
+        .sum();
+    let replay = started.elapsed().as_secs_f64();
+
+    let setup = Setup {
+        instruments: (0..instruments)
+            .map(|i| Instrument {
+                id: InstrumentId(i as u32),
+                symbol: format!("R{i}"),
+                venue: "bench".into(),
+                asset_class: AssetClass::Other,
+                currency: "USD".into(),
+                tick: Price::from_f64(0.01),
+                lot: Qty::from_f64(1.0),
+                multiplier: 1,
+                name: format!("random walk {i}"),
+            })
+            .collect(),
+        series: slices.clone(),
+        interval: Interval::M1,
+        traded: (0..instruments as u32).map(InstrumentId).collect(),
+        fx: Vec::new(),
+        config: Config {
+            fractional: true,
+            ..Config::default()
+        },
+    };
+    let entry = quantika_strategies::find("sma_cross").expect("sma_cross is registered");
+    let started = Instant::now();
+    let report = entry.backtest(&setup, &[("fast".into(), 10.0), ("slow".into(), 50.0)]);
+    let full = started.elapsed().as_secs_f64();
+    let report = match report {
+        Ok(report) => report,
+        Err(err) => return format!("bench failed: {err}\n"),
+    };
+    let rate = |seconds: f64| events as f64 / seconds.max(1e-9) / 1e6;
+    format!(
+        "{instruments} instruments × {bars} bars = {events} events ({:.0} days of minutes)\n\
+         replay only        {:>8.1} ms  {:>7.1} M events/s  (checksum {checksum})\n\
+         sma_cross backtest {:>8.1} ms  {:>7.1} M events/s  {} fills, final equity {:.2}\n",
+        (bars as Ts * MINUTE) as f64 / DAY as f64,
+        replay * 1000.0,
+        rate(replay),
+        full * 1000.0,
+        rate(full),
+        report.fills.len(),
+        report.equity.last().map_or(0.0, |p| p.1),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn specs_parse_options_and_parameters() {
+        let spec = parse_spec(&words(
+            "sma_cross --symbols SPY,QQQ --interval 1h --from 2020-01-02 --cash 5000 --base eur --fee-bps 1.5 --short --leverage 2 --fractional fast=5 slow=50",
+        ))
+        .unwrap();
+        assert_eq!(spec.strategy, "sma_cross");
+        assert_eq!(spec.symbols, ["SPY", "QQQ"]);
+        assert_eq!(spec.interval, Interval::H1);
+        assert_eq!(spec.from, parse_date("2020-01-02"));
+        assert_eq!(
+            (
+                spec.config.cash,
+                spec.config.base.as_str(),
+                spec.config.fees.bps
+            ),
+            (5000.0, "EUR", 1.5)
+        );
+        assert!(spec.config.limits.allow_short && spec.config.fractional);
+        assert_eq!(spec.config.limits.max_leverage, 2.0);
+        assert_eq!(spec.params, [("fast".into(), 5.0), ("slow".into(), 50.0)]);
+        for (bad, why) in [
+            ("sma_cross", "which symbols? --symbols A,B"),
+            ("sma_cross --symbols", "--symbols needs a value"),
+            (
+                "sma_cross --symbols A --interval 2h",
+                "no interval 2h: 1m, 5m, 15m, 30m, 1h, 1d, 1wk",
+            ),
+            (
+                "sma_cross --symbols A --from 2020-02-30",
+                "--from: 2020-02-30 isn't a YYYY-MM-DD date",
+            ),
+            (
+                "sma_cross --symbols A fast",
+                "fast? options start with -- and parameters are name=value",
+            ),
+            ("sma_cross --symbols A fast=x", "fast=x: x isn't a number"),
+        ] {
+            assert_eq!(parse_spec(&words(bad)).unwrap_err(), why, "{bad}");
+        }
+    }
+
+    #[test]
+    fn thinning_keeps_the_ends() {
+        let points: Vec<(Ts, f64)> = (0..10).map(|i| (i, i as f64)).collect();
+        let kept: Vec<Ts> = thin(&points, 4).iter().map(|p| p.0).collect();
+        assert_eq!(kept, [0, 3, 6, 9]);
+        let kept: Vec<Ts> = thin(&points, 3).iter().map(|p| p.0).collect();
+        assert_eq!(kept, [0, 4, 8, 9]);
+        assert_eq!(thin(&points, 100).len(), 10);
+    }
+
+    #[test]
+    fn backtests_run_from_the_catalog_and_are_kept() {
+        let home = std::env::temp_dir().join(format!("quantika-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let catalog = Catalog::open(&home).unwrap();
+        let instrument = Instrument {
+            id: InstrumentId(0),
+            symbol: "TEST".into(),
+            venue: yahoo::VENUE.into(),
+            asset_class: AssetClass::Equity,
+            currency: "USD".into(),
+            tick: Price::from_f64(0.01),
+            lot: Qty::from_f64(1.0),
+            multiplier: 1,
+            name: "Test".into(),
+        };
+        let id = catalog.put_instrument(&instrument).unwrap();
+        let bars: Vec<Bar> = (0..400)
+            .map(|day| {
+                let p = Price::from_f64(100.0 + (day as f64 / 15.0).sin() * 10.0);
+                Bar {
+                    ts: day * DAY,
+                    open: p,
+                    high: p,
+                    low: p,
+                    close: p,
+                    volume: Qty::ZERO,
+                }
+            })
+            .collect();
+        catalog
+            .save_bars(id, Interval::D1, &bars, "test", true)
+            .unwrap();
+        let ran = backtest(
+            &catalog,
+            &words("sma_cross --symbols TEST --from 1970-03-01 fast=5 slow=20"),
+        )
+        .unwrap();
+        assert!(ran.report.fills.len() > 2);
+        assert_eq!(ran.report.events, 400 - 59, "from March 1st");
+        let kept = &catalog.runs().unwrap()[0];
+        assert_eq!(
+            (kept.id, kept.spec.as_str()),
+            (
+                ran.id,
+                "sma_cross --symbols TEST --from 1970-03-01 fast=5 slow=20"
+            )
+        );
+        assert_eq!(
+            catalog.run_fills(ran.id).unwrap().len(),
+            ran.report.fills.len()
+        );
+        let err = backtest(&catalog, &words("sma_cross --symbols NOPE"))
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            "no 1d bars of NOPE: quantika-cli fetch NOPE --interval 1d"
+        );
+        assert!(report_text(&ran).contains("total_return"));
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "quantika-cli"
+description = "Quantika's terminal app and commands: fetch, ls, backtest, bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
+quantika-data.workspace = true
+quantika-engine.workspace = true
+quantika-strategies.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
