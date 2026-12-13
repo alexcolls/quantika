@@ -14,5 +14,6 @@ quantika-exec.workspace = true
 quantika-strategies.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
