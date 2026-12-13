@@ -1,14 +1,12 @@
 //! Yahoo Finance: bar history for storage, and the last prices for the Markets tab.
 //!
-//! Requests go through curl, as kalipso's do, so there is no TLS stack to build. They move to
-//! reqwest when the live connectors bring tokio.
-
-use std::process::{Command, Stdio};
+//! Requests go through curl, as kalipso's do.
 
 use quantika_core::time::{DAY, SECOND};
 use quantika_core::{AssetClass, Bar, Instrument, InstrumentId, Interval, Price, Qty, Ts};
 use serde_json::Value;
 
+use crate::History;
 use crate::catalog::Watch;
 
 /// The watchlist a new catalog starts with: label, Yahoo's symbol and what it is.
@@ -43,23 +41,7 @@ pub fn fx_symbol(from: &str, to: &str) -> String {
 }
 
 fn get(url: &str) -> Result<Value, String> {
-    // Yahoo answers 429 to curl's own user agent, and now and then 500 to a request that works
-    // a second later: curl tries twice more. No -f, so its JSON errors come through.
-    let out = Command::new("curl")
-        .args(["-sS", "-m", "30", "--retry", "2", "-A", "Mozilla/5.0", url])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("couldn't run curl: {err}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-    }
-    serde_json::from_slice(&out.stdout).map_err(|_| {
-        let body = String::from_utf8_lossy(&out.stdout);
-        format!(
-            "Yahoo answered: {}",
-            body.chars().take(120).collect::<String>().trim()
-        )
-    })
+    crate::get(url, "Yahoo")
 }
 
 fn escape(symbol: &str) -> String {
@@ -67,13 +49,6 @@ fn escape(symbol: &str) -> String {
 }
 
 // --- History ---
-
-/// An instrument as Yahoo describes it, and its finished bars.
-#[derive(Debug)]
-pub struct History {
-    pub instrument: Instrument,
-    pub bars: Vec<Bar>,
-}
 
 /// How far back Yahoo keeps bars of `interval`, and how much one request may ask for.
 fn limits(interval: Interval) -> (Option<Ts>, Ts) {
