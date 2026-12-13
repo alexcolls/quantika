@@ -6,7 +6,7 @@
 pub mod buy_hold;
 pub mod sma_cross;
 
-use quantika_engine::{Report, Setup};
+use quantika_engine::{Live, Report, Setup};
 
 /// A strategy's parameters, with their defaults filled in.
 pub struct Params(Vec<(&'static str, f64)>);
@@ -27,11 +27,26 @@ pub struct Entry {
     /// Each parameter and its default.
     pub params: &'static [(&'static str, f64)],
     backtest: fn(&Setup, &Params) -> Result<Report, String>,
+    live: fn(&Setup, &Params, Live) -> Result<Report, String>,
 }
 
 impl Entry {
     /// Backtests it over `setup` with `given` parameters, the rest at their defaults.
     pub fn backtest(&self, setup: &Setup, given: &[(String, f64)]) -> Result<Report, String> {
+        (self.backtest)(setup, &self.params(given)?)
+    }
+
+    /// Runs it live, warmed up on `setup`'s bars.
+    pub fn live(
+        &self,
+        setup: &Setup,
+        given: &[(String, f64)],
+        live: Live,
+    ) -> Result<Report, String> {
+        (self.live)(setup, &self.params(given)?, live)
+    }
+
+    fn params(&self, given: &[(String, f64)]) -> Result<Params, String> {
         if let Some((name, _)) = given
             .iter()
             .find(|(name, _)| !self.params.iter().any(|(p, _)| p == name))
@@ -49,7 +64,7 @@ impl Entry {
                 (name, given.map_or(default, |(_, value)| *value))
             })
             .collect();
-        (self.backtest)(setup, &Params(params))
+        Ok(Params(params))
     }
 
     /// `fast=20 slow=100`.

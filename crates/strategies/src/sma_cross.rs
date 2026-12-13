@@ -3,7 +3,7 @@
 
 use quantika_core::{Bar, InstrumentId};
 use quantika_engine::indicators::Sma;
-use quantika_engine::{Ctx, Strategy, backtest};
+use quantika_engine::{Ctx, Strategy, backtest, live};
 
 use crate::{Entry, Params};
 
@@ -12,6 +12,7 @@ pub const ENTRY: Entry = Entry {
     about: "long while the fast moving average of closes is above the slow one",
     params: &[("fast", 20.0), ("slow", 100.0)],
     backtest: |setup, params| backtest(SmaCross::new(params, setup.instruments.len()), setup),
+    live: |setup, params, feed| live(SmaCross::new(params, setup.instruments.len()), setup, feed),
 };
 
 pub struct SmaCross {
