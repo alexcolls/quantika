@@ -3,6 +3,7 @@
 pub mod binance;
 pub mod catalog;
 pub mod store;
+pub mod ticks;
 pub mod ws;
 pub mod yahoo;
 

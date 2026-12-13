@@ -4,6 +4,8 @@
 //! Order entry is in quantika-exec. History comes from production; the live feed from the
 //! testnet when orders go there, so fills and prices come from the same book.
 
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
@@ -15,6 +17,7 @@ use quantika_core::{
 };
 use serde_json::Value;
 
+use crate::ticks::Recorder;
 use crate::ws::{self, Message};
 use crate::{History, note};
 
@@ -284,7 +287,8 @@ fn parse_message(
 
 /// Streams `symbols`' quotes, trades and closed `interval` bars into `events`, from a thread of
 /// its own, reconnecting when a connection drops, until `events`' receiver is gone. `symbols`
-/// pairs each Binance symbol with the engine's id for it.
+/// pairs each Binance symbol with the engine's id for it. With a `record` home, the quotes and
+/// trades are also kept there as ticks, under the venue's name, or `binance-testnet`'s.
 ///
 /// ponytail: bars that close while it reconnects are missed. Fill them from the REST klines
 /// when a strategy can't skip one.
@@ -294,6 +298,7 @@ pub fn feed(
     symbols: Vec<(String, InstrumentId)>,
     interval: Interval,
     events: Sender<Event>,
+    record: Option<PathBuf>,
 ) {
     let names: Vec<&str> = symbols.iter().map(|(s, _)| s.as_str()).collect();
     let urls = feed_urls(market, testnet, &names, interval);
@@ -302,9 +307,20 @@ pub fn feed(
             Ok(runtime) => runtime,
             Err(err) => return note(format!("binance feed: {err}")),
         };
-        let streams = (urls.iter()).map(|url| stream(url, &symbols, interval, &events));
+        let venue = tick_venue(market, testnet);
+        let recorder = record.map(|home| RefCell::new(Recorder::new(&home, &venue, &symbols)));
+        let streams =
+            (urls.iter()).map(|url| stream(url, &symbols, interval, &events, recorder.as_ref()));
         runtime.block_on(futures_util::future::join_all(streams));
     });
+}
+
+/// The venue a feed's ticks are kept under: testnet prices aren't the market's.
+pub fn tick_venue(market: Market, testnet: bool) -> String {
+    match testnet {
+        true => format!("{}-testnet", market.venue()),
+        false => market.venue().to_owned(),
+    }
 }
 
 async fn stream(
@@ -312,6 +328,7 @@ async fn stream(
     symbols: &[(String, InstrumentId)],
     interval: Interval,
     events: &Sender<Event>,
+    recorder: Option<&RefCell<Recorder>>,
 ) {
     loop {
         match ws::connect(url).await {
@@ -319,11 +336,16 @@ async fn stream(
                 while let Some(message) = socket.next().await {
                     match message {
                         Ok(Message::Text(text)) => {
-                            let event = parse_message(&text, symbols, interval, now());
-                            if let Some(event) = event
-                                && events.send(event).is_err()
-                            {
+                            let received = now();
+                            let Some(event) = parse_message(&text, symbols, interval, received)
+                            else {
+                                continue;
+                            };
+                            if events.send(event).is_err() {
                                 return; // Nobody is listening any more.
+                            }
+                            if let Some(recorder) = recorder {
+                                recorder.borrow_mut().record(&event, received);
                             }
                         }
                         Ok(_) => {} // Pings, which tungstenite answers.
