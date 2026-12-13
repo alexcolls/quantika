@@ -1226,9 +1226,11 @@ dependencies = [
  "quantika-core",
  "quantika-data",
  "quantika-engine",
+ "quantika-exec",
  "quantika-strategies",
  "ratatui",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

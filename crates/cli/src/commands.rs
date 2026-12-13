@@ -1,28 +1,59 @@
 //! What the commands do, for the command line and the TUI alike.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use quantika_core::time::{DAY, MINUTE, fmt_date, now, parse_date};
-use quantika_core::{AssetClass, Bar, Instrument, InstrumentId, Interval, Price, Qty, Ts};
+use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
+use quantika_core::{AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Ts};
+use quantika_data::binance::{self, Market};
 use quantika_data::{Catalog, NewRun, Series, yahoo};
-use quantika_engine::{Config, Fees, Limits, Replay, Report, Setup, stats};
+use quantika_engine::{Config, Ctx, Fees, Limits, Live, Replay, Report, Setup, Venue, stats};
+use quantika_exec::binance::{Binance, Keys};
 
 fn text<E: ToString>(err: E) -> String {
     err.to_string()
 }
 
-/// Brings `symbol`'s `interval` bars from Yahoo into the catalog. Daily and weekly series are
-/// fetched whole, from `from` or the start, and replace what was there, as a dividend adjusts
-/// all the bars before it. Intraday ones, which Yahoo keeps only weeks of, are added to from
-/// where they end. Returns what it did.
+/// The venue and the symbol `text` names: `binance:BTCUSDT`, `binance-usdm:BTCUSDT` for
+/// Binance's futures, or plain `SPY` for Yahoo.
+pub fn split_symbol(text: &str) -> Result<(&str, &str), String> {
+    match text.split_once(':') {
+        None => Ok((yahoo::VENUE, text)),
+        Some((venue, symbol)) if Market::from_venue(venue).is_some() => Ok((venue, symbol)),
+        Some((venue, _)) => {
+            let venues: Vec<_> = Market::ALL.iter().map(|m| m.venue()).collect();
+            Err(format!(
+                "no venue {venue}: there are {} and Yahoo's, unprefixed",
+                venues.join(", ")
+            ))
+        }
+    }
+}
+
+/// How `instrument` is named on the command line: [`split_symbol`]'s other way.
+pub fn label(instrument: &Instrument) -> String {
+    match instrument.venue.as_str() {
+        yahoo::VENUE => instrument.symbol.clone(),
+        venue => format!("{venue}:{}", instrument.symbol),
+    }
+}
+
+/// Brings `given`'s `interval` bars into the catalog, from Yahoo or Binance. Yahoo's daily and
+/// weekly series are fetched whole, from `from` or the start, and replace what was there, as a
+/// dividend adjusts all the bars before it. Other series are added to from where they end, or
+/// from `from`: Binance's intraday ones from 30 days back the first time. Returns what it did.
 pub fn fetch(
     catalog: &Catalog,
-    symbol: &str,
+    given: &str,
     interval: Interval,
     from: Option<Ts>,
 ) -> Result<String, String> {
-    let whole = matches!(interval, Interval::D1 | Interval::W1);
-    let known = catalog.instrument(symbol, yahoo::VENUE).map_err(text)?;
+    let (venue, symbol) = split_symbol(given)?;
+    let market = Market::from_venue(venue);
+    let whole = market.is_none() && matches!(interval, Interval::D1 | Interval::W1);
+    let known = catalog.instrument(symbol, venue).map_err(text)?;
     let last = match &known {
         Some((id, _)) if !whole => catalog
             .series_of(*id, interval)
@@ -30,21 +61,30 @@ pub fn fetch(
             .map(|s| s.last),
         _ => None,
     };
-    let start = from.or(last).unwrap_or(0);
-    let history = yahoo::history(symbol, interval, start, now())?;
+    let start = from.or(last);
+    let history = match market {
+        Some(market) => {
+            let first = match interval < Interval::D1 {
+                true => now() - 30 * DAY,
+                false => 0,
+            };
+            binance::history(market, symbol, interval, start.unwrap_or(first), now())?
+        }
+        None => yahoo::history(symbol, interval, start.unwrap_or(0), now())?,
+    };
     let id = catalog.put_instrument(&history.instrument).map_err(text)?;
     if history.bars.is_empty() {
-        return Ok(format!("{symbol} {}: no new bars", interval.name()));
+        return Ok(format!("{given} {}: no new bars", interval.name()));
     }
     let count = catalog
-        .save_bars(id, interval, &history.bars, yahoo::VENUE, whole)
+        .save_bars(id, interval, &history.bars, venue, whole)
         .map_err(text)?;
     let series = catalog
         .series_of(id, interval)
         .map_err(text)?
         .ok_or("series not saved")?;
     Ok(format!(
-        "{symbol} {}: {} bars fetched, {count} kept, {} to {}",
+        "{given} {}: {} bars fetched, {count} kept, {} to {}",
         interval.name(),
         history.bars.len(),
         fmt_date(series.first),
@@ -66,7 +106,7 @@ pub struct Spec {
 
 pub const BACKTEST_USAGE: &str =
     "backtest NAME --symbols A,B [--interval 1d] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
-         [--cash 100000] [--base USD] [--fee-bps 0] [--fee-unit 0] [--fee-min 0]
+         [--cash 100000] [--base CCY] [--fee-bps 0] [--fee-unit 0] [--fee-min 0]
          [--slippage TICKS] [--leverage 1] [--short] [--fractional] [param=value…]";
 
 pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
@@ -78,7 +118,10 @@ pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
         interval: Interval::D1,
         from: None,
         to: None,
-        config: Config::default(),
+        config: Config {
+            base: String::new(), // The symbols' currency, if they share one.
+            ..Config::default()
+        },
         params: Vec::new(),
     };
     let mut fees = Fees::default();
@@ -151,22 +194,23 @@ pub struct Ran {
     pub notes: Vec<String>,
 }
 
-/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
-pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
-    let spec = parse_spec(words)?;
-    let entry = quantika_strategies::find(&spec.strategy).ok_or_else(|| {
+fn strategy(name: &str) -> Result<&'static quantika_strategies::Entry, String> {
+    quantika_strategies::find(name).ok_or_else(|| {
         let names: Vec<_> = quantika_strategies::ALL.iter().map(|e| e.name).collect();
-        format!(
-            "no strategy {}: there are {}",
-            spec.strategy,
-            names.join(", ")
-        )
-    })?;
-    let interval = spec.interval;
-    let mut notes = Vec::new();
-    let mut found: Vec<(i64, Instrument)> = Vec::new();
-    for symbol in &spec.symbols {
-        let known = catalog.instrument(symbol, yahoo::VENUE).map_err(text)?;
+        format!("no strategy {name}: there are {}", names.join(", "))
+    })
+}
+
+/// The catalog's instruments `symbols` name, with their `interval` series.
+fn instruments(
+    catalog: &Catalog,
+    symbols: &[String],
+    interval: Interval,
+) -> Result<Vec<(i64, Instrument)>, String> {
+    let mut found = Vec::new();
+    for given in symbols {
+        let (venue, symbol) = split_symbol(given)?;
+        let known = catalog.instrument(symbol, venue).map_err(text)?;
         let have = match &known {
             Some((id, _)) => catalog.series_of(*id, interval).map_err(text)?.is_some(),
             None => false,
@@ -175,12 +219,35 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
             Some(pair) if have => found.push(pair),
             _ => {
                 return Err(format!(
-                    "no {} bars of {symbol}: quantika-cli fetch {symbol} --interval {}",
+                    "no {} bars of {given}: quantika-cli fetch {given} --interval {}",
                     interval.name(),
                     interval.name()
                 ));
             }
         }
+    }
+    Ok(found)
+}
+
+/// The currency `found` share, or US dollars.
+fn common_currency(found: &[(i64, Instrument)]) -> String {
+    match found.split_first() {
+        Some(((_, first), rest)) if rest.iter().all(|(_, i)| i.currency == first.currency) => {
+            first.currency.clone()
+        }
+        _ => "USD".into(),
+    }
+}
+
+/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
+pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
+    let mut spec = parse_spec(words)?;
+    let entry = strategy(&spec.strategy)?;
+    let interval = spec.interval;
+    let mut notes = Vec::new();
+    let mut found = instruments(catalog, &spec.symbols, interval)?;
+    if spec.config.base.is_empty() {
+        spec.config.base = common_currency(&found);
     }
     let traded = found.len();
     // Each other currency's rate to the base, fetched if need be.
@@ -236,30 +303,212 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
     let started = Instant::now();
     let report = entry.backtest(&setup, &spec.params)?;
     let elapsed = started.elapsed();
-    let (Some(&(first, _)), Some(&(last, _))) = (report.equity.first(), report.equity.last())
-    else {
-        return Err("no bars in that range".into());
-    };
-    let fills: Vec<_> = (report.fills.iter())
-        .map(|fill| (*fill, setup.instruments[fill.inst.index()].symbol.as_str()))
-        .collect();
-    let id = catalog
-        .save_run(&NewRun {
-            strategy: entry.name,
-            spec: &words.join(" "),
-            from: first,
-            to: last,
-            metrics: &report.metrics,
-            equity: &thin(&report.equity, 4000),
-            fills: &fills,
-        })
-        .map_err(text)?;
+    let id = keep(catalog, entry.name, &words.join(" "), &report, &setup)?
+        .ok_or("no bars in that range")?;
     Ok(Ran {
         id,
         report,
         elapsed,
         notes,
     })
+}
+
+pub const LIVE_USAGE: &str =
+    "live NAME --symbols binance:A,B [--interval 1m] [--from YYYY-MM-DD] [--paper | --mainnet]
+         [backtest's options…] [param=value…]
+         Trades on Binance's testnet until Ctrl+C, with QUANTIKA_BINANCE_KEY and
+         QUANTIKA_BINANCE_SECRET_FILE, its Ed25519 private key; --paper fills orders on the
+         simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.";
+
+/// Set by Ctrl+C, to end a live run.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Trades the strategy `words` describe on Binance until Ctrl+C, saying what happens as it
+/// goes, then keeps the run. It warms up on the last 1000 bars, or those from `--from`.
+///
+/// ponytail: live bars aren't stored, and the run starts flat with `--cash`, whatever the
+/// account holds. Record ticks and reconcile with the account when runs outlive a session.
+pub fn live(catalog: &Catalog, words: &[String]) -> Result<String, String> {
+    let flag = |name: &str| words.iter().any(|word| word == name);
+    let (paper, mainnet) = (flag("--paper"), flag("--mainnet"));
+    if paper && mainnet {
+        return Err("--paper or --mainnet, not both".into());
+    }
+    let mut words: Vec<String> = (words.iter())
+        .filter(|word| !matches!(word.as_str(), "--paper" | "--mainnet"))
+        .cloned()
+        .collect();
+    if !words.iter().any(|word| word == "--interval") {
+        words.extend(["--interval".into(), "1m".into()]);
+    }
+    let spec = parse_spec(&words)?;
+    let entry = strategy(&spec.strategy)?;
+    let interval = spec.interval;
+    let mut market = None;
+    for given in &spec.symbols {
+        let (venue, _) = split_symbol(given)?;
+        let on = Market::from_venue(venue)
+            .ok_or_else(|| format!("{given}: live runs trade binance: or binance-usdm: symbols"))?;
+        if market.is_some_and(|market| market != on) {
+            return Err("a live run trades on one market".into());
+        }
+        market = Some(on);
+    }
+    let market = market.ok_or("which symbols?")?;
+
+    let from = spec.from.unwrap_or_else(|| now() - 1000 * interval.nanos());
+    for given in &spec.symbols {
+        println!("{}", fetch(catalog, given, interval, Some(from))?);
+    }
+    let found = instruments(catalog, &spec.symbols, interval)?;
+    let base = common_currency(&found);
+    if found.iter().any(|(_, i)| i.currency != base) {
+        return Err("a live run's symbols must be priced in one currency".into());
+    }
+    let maps: Vec<Series> = (found.iter())
+        .map(|(id, _)| catalog.open_series(*id, interval).map_err(text))
+        .collect::<Result<_, _>>()?;
+    let series: Vec<&[Bar]> = (maps.iter())
+        .map(|map| {
+            let bars = map.bars();
+            &bars[bars.partition_point(|bar| bar.ts < from)..]
+        })
+        .collect();
+    let warm: usize = series.iter().map(|bars| bars.len()).sum();
+    let instruments: Vec<Instrument> = (found.into_iter().enumerate())
+        .map(|(i, (_, instrument))| Instrument {
+            id: InstrumentId(i as u32),
+            ..instrument
+        })
+        .collect();
+    let setup = Setup {
+        traded: (0..instruments.len() as u32).map(InstrumentId).collect(),
+        instruments,
+        series,
+        interval,
+        fx: Vec::new(),
+        config: Config {
+            base,
+            fractional: false, // Binance's lot sizes hold.
+            ..spec.config
+        },
+    };
+
+    let (events, received) = mpsc::channel();
+    let symbols = (setup.instruments.iter())
+        .map(|i| (i.symbol.clone(), i.id))
+        .collect();
+    binance::feed(
+        market,
+        !paper && !mainnet,
+        symbols,
+        interval,
+        events.clone(),
+    );
+    let (mode, venue): (_, Option<Box<dyn Venue>>) = match (paper, mainnet) {
+        (true, _) => ("paper", None),
+        (false, mainnet) => {
+            let keys = Keys::from_env()?;
+            let instruments = setup.instruments.clone();
+            let binance = Binance::connect(market, mainnet, keys, instruments, events)?;
+            (
+                if mainnet { "MAINNET" } else { "testnet" },
+                Some(Box::new(binance)),
+            )
+        }
+    };
+    thread::spawn(|| {
+        if let Ok(runtime) = quantika_data::ws::runtime()
+            && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
+        {
+            STOP.store(true, Ordering::Relaxed);
+        }
+    });
+    println!(
+        "{} {mode} on {}, {} bars: warmed up on {warm} bars. Ctrl+C stops it.",
+        entry.name,
+        spec.symbols.join(", "),
+        interval.name()
+    );
+    let mut open = 0;
+    let watch = |ctx: &Ctx, event: Option<&Event>| {
+        match event {
+            Some(Event::Fill(fill)) => println!(
+                "{}  fill  {} {} {} at {}, fee {}",
+                fmt_ts(fill.ts),
+                fill.side.name(),
+                fill.qty,
+                ctx.instrument(fill.inst).symbol,
+                fill.price,
+                fill.fee
+            ),
+            Some(Event::Bar { id, ts, bar }) if ctx.traded().contains(id) => println!(
+                "{}  {}  close {}  position {}  equity {:.2}",
+                fmt_ts(*ts),
+                ctx.instrument(*id).symbol,
+                bar.close,
+                ctx.position(*id),
+                ctx.equity()
+            ),
+            _ => {}
+        }
+        open = ctx
+            .traded()
+            .iter()
+            .map(|id| ctx.open_orders(*id).len())
+            .sum();
+        !STOP.load(Ordering::Relaxed)
+    };
+    let started = Instant::now();
+    let live = Live {
+        events: received,
+        venue,
+        watch: Box::new(watch),
+    };
+    let report = entry.live(&setup, &spec.params, live)?;
+    let elapsed = started.elapsed();
+    let mut notes = Vec::new();
+    if open > 0 && !paper {
+        notes.push(format!("{open} order(s) still open at Binance"));
+    }
+    let name = format!("{} {mode}", entry.name);
+    let Some(id) = keep(catalog, &name, &words.join(" "), &report, &setup)? else {
+        return Ok("stopped before a bar closed: no run to keep\n".into());
+    };
+    Ok(report_text(&Ran {
+        id,
+        report,
+        elapsed,
+        notes,
+    }))
+}
+
+/// Keeps `report` in the catalog, unless no bar came. Returns its run id.
+fn keep(
+    catalog: &Catalog,
+    strategy: &str,
+    spec: &str,
+    report: &Report,
+    setup: &Setup,
+) -> Result<Option<i64>, String> {
+    let (Some(&(first, _)), Some(&(last, _))) = (report.equity.first(), report.equity.last())
+    else {
+        return Ok(None);
+    };
+    let labels: Vec<String> = setup.instruments.iter().map(label).collect();
+    let fills: Vec<_> = (report.fills.iter())
+        .map(|fill| (*fill, labels[fill.inst.index()].as_str()))
+        .collect();
+    let run = NewRun {
+        strategy,
+        spec,
+        from: first,
+        to: last,
+        metrics: &report.metrics,
+        equity: &thin(&report.equity, 4000),
+        fills: &fills,
+    };
+    catalog.save_run(&run).map(Some).map_err(text)
 }
 
 /// At most about `most` of `points`, evenly spaced, always with the last.
@@ -303,13 +552,13 @@ pub fn ls(catalog: &Catalog) -> Result<String, String> {
         return Ok("no series yet: quantika-cli fetch SPY".into());
     }
     let mut out = format!(
-        "{:<12} {:<4} {:>8}  {:<10}  {:<10}  {:<4} {:<7} {}\n",
+        "{:<20} {:<4} {:>8}  {:<10}  {:<10}  {:<4} {:<7} {}\n",
         "symbol", "int", "bars", "first", "last", "ccy", "class", "name"
     );
     for s in series {
         out += &format!(
-            "{:<12} {:<4} {:>8}  {}  {}  {:<4} {:<7} {}\n",
-            s.instrument.symbol,
+            "{:<20} {:<4} {:>8}  {}  {}  {:<4} {:<7} {}\n",
+            label(&s.instrument),
             s.interval.name(),
             s.count,
             fmt_date(s.first),
@@ -424,6 +673,22 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn symbols_name_their_venue() {
+        assert_eq!(split_symbol("SPY"), Ok(("yahoo", "SPY")));
+        assert_eq!(split_symbol("binance:BTCUSDT"), Ok(("binance", "BTCUSDT")));
+        assert_eq!(
+            split_symbol("binance-usdm:ETHUSDT"),
+            Ok(("binance-usdm", "ETHUSDT"))
+        );
+        assert!(
+            split_symbol("kraken:XBTUSD")
+                .unwrap_err()
+                .starts_with("no venue kraken")
+        );
+        assert_eq!(yahoo::fx_symbol("USDT", "USD"), "USDT-USD");
     }
 
     #[test]

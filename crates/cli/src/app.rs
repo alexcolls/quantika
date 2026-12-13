@@ -125,7 +125,7 @@ impl App {
         app.reload();
         let daily: Vec<_> = (app.series.iter())
             .filter(|s| s.interval == Interval::D1)
-            .map(|s| s.instrument.symbol.as_str())
+            .map(|s| commands::label(&s.instrument))
             .take(3)
             .collect();
         app.spec = match (app.runs.first(), daily.is_empty()) {
@@ -278,14 +278,14 @@ impl App {
             KeyCode::Char('n') => self.input = Some((Prompt::Fetch, String::new())),
             KeyCode::Char('f') => {
                 if let Some(s) = selected {
-                    self.fetch(s.instrument.symbol, s.interval, None);
+                    self.fetch(commands::label(&s.instrument), s.interval, None);
                 }
             }
             KeyCode::Char('b') | KeyCode::Enter => {
                 if let Some(s) = selected {
                     self.spec = format!(
                         "sma_cross --symbols {} --interval {} fast=20 slow=100",
-                        s.instrument.symbol,
+                        commands::label(&s.instrument),
                         s.interval.name()
                     );
                     self.tab = BACKTEST;
@@ -585,7 +585,7 @@ impl App {
 
     fn draw_data(&mut self, frame: &mut Frame, area: Rect) {
         let [left, right] =
-            Layout::horizontal([Constraint::Length(58), Constraint::Min(20)]).areas(area);
+            Layout::horizontal([Constraint::Length(68), Constraint::Min(20)]).areas(area);
         if self.series.is_empty() {
             let hint =
                 Paragraph::new("No series yet. Press n to fetch one, like SPY or BTC-USD 1h.")
@@ -596,7 +596,7 @@ impl App {
         }
         let rows = self.series.iter().map(|s| {
             Row::new([
-                Cell::from(s.instrument.symbol.clone()),
+                Cell::from(commands::label(&s.instrument)),
                 Cell::from(s.interval.name()),
                 Cell::from(Line::from(s.count.to_string()).right_aligned()),
                 Cell::from(fmt_date(s.first)),
@@ -609,7 +609,7 @@ impl App {
         });
         let header = Row::new(["symbol", "int", "bars", "first", "last", "ccy"].map(Cell::from))
             .style(Style::new().fg(MUTED));
-        let widths = [10, 4, 7, 10, 10, 4].map(Constraint::Length);
+        let widths = [20, 4, 7, 10, 10, 4].map(Constraint::Length);
         let table = Table::new(rows, widths)
             .header(header)
             .block(ui::block(format!(" Series · {} ", self.series.len())))
@@ -639,7 +639,7 @@ impl App {
             .map(|bar| quantika_data::yahoo::format_price(bar.close.to_f64(), decimals));
         let title = format!(
             " {} {} · {} · last {} on {} ",
-            selected.instrument.symbol,
+            commands::label(&selected.instrument),
             selected.interval.name(),
             selected.instrument.name,
             last.unwrap_or_default(),

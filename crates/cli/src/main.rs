@@ -22,6 +22,7 @@ use app::{App, Msg};
 const USAGE: &str = "usage:
   quantika-cli                  the terminal app
   quantika-cli fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]
+                                Yahoo's SPY, or binance:BTCUSDT, binance-usdm:BTCUSDT
   quantika-cli ls
   quantika-cli strategies
   quantika-cli bench [--instruments 100] [--bars 100000]
@@ -43,7 +44,11 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         None => tui(),
         Some("-h" | "--help" | "help") => {
-            println!("{USAGE}{}", commands::BACKTEST_USAGE);
+            println!(
+                "{USAGE}{}\n  quantika-cli {}",
+                commands::BACKTEST_USAGE,
+                commands::LIVE_USAGE
+            );
             Ok(())
         }
         Some(command) => run(command, &args[1..]),
@@ -122,6 +127,10 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
         "backtest" => {
             let ran = commands::backtest(&catalog()?, args)?;
             print!("{}", commands::report_text(&ran));
+            Ok(())
+        }
+        "live" => {
+            print!("{}", commands::live(&catalog()?, args)?);
             Ok(())
         }
         "bench" => {
