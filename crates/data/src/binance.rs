@@ -15,8 +15,8 @@ use quantika_core::{
 };
 use serde_json::Value;
 
-use crate::History;
 use crate::ws::{self, Message};
+use crate::{History, note};
 
 /// Nanoseconds in a millisecond, Binance's unit of time.
 pub const MS: Ts = 1_000_000;
@@ -300,7 +300,7 @@ pub fn feed(
     thread::spawn(move || {
         let runtime = match ws::runtime() {
             Ok(runtime) => runtime,
-            Err(err) => return eprintln!("binance feed: {err}"),
+            Err(err) => return note(format!("binance feed: {err}")),
         };
         let streams = (urls.iter()).map(|url| stream(url, &symbols, interval, &events));
         runtime.block_on(futures_util::future::join_all(streams));
@@ -328,15 +328,15 @@ async fn stream(
                         }
                         Ok(_) => {} // Pings, which tungstenite answers.
                         Err(err) => {
-                            eprintln!("binance feed: {err}");
+                            note(format!("binance feed: {err}"));
                             break;
                         }
                     }
                 }
             }
-            Err(err) => eprintln!("binance feed: {err}"),
+            Err(err) => note(format!("binance feed: {err}")),
         }
-        eprintln!("binance feed: reconnecting");
+        note("binance feed: reconnecting".into());
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

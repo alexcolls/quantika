@@ -22,6 +22,7 @@ use quantika_core::{
     Event, Fill, Instrument, Money, Order, OrderId, OrderKind, Price, Qty, Side, Ts, notional,
 };
 use quantika_data::binance::{MS, Market};
+use quantika_data::note;
 use quantika_data::ws::{self, Message, Socket};
 use quantika_engine::Venue;
 use serde_json::{Value, json};
@@ -232,7 +233,7 @@ impl Session {
                 Ok(socket) => {
                     match ready.take() {
                         Some(ready) => drop(ready.send(Ok(()))),
-                        None => eprintln!("binance: reconnected"),
+                        None => note("binance: reconnected".into()),
                     }
                     if !session.serve(socket, &mut outbox, &mut private).await {
                         return; // The engine is done with it.
@@ -240,10 +241,10 @@ impl Session {
                 }
                 Err(err) => match ready.take() {
                     Some(ready) => return drop(ready.send(Err(err))),
-                    None => eprintln!("binance: {err}"),
+                    None => note(format!("binance: {err}")),
                 },
             }
-            eprintln!("binance: reconnecting");
+            note("binance: reconnecting".into());
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -313,7 +314,7 @@ impl Session {
                     Some(Ok(Message::Text(text))) => self.answer(&text, private),
                     Some(Ok(_)) => {} // Pings, which tungstenite answers.
                     Some(Err(err)) => {
-                        eprintln!("binance: {err}");
+                        note(format!("binance: {err}"));
                         return true;
                     }
                     None => return true,
@@ -355,10 +356,10 @@ impl Session {
     fn refused(&self, id: &str, why: &str) {
         match order_of(&self.tag, id) {
             Some(order) => {
-                eprintln!("binance: order {} refused: {why}", order.0);
+                note(format!("binance: order {} refused: {why}", order.0));
                 let _ = self.events.send(Event::Closed { order, ts: now() });
             }
-            None => eprintln!("binance: {id}: {why}"),
+            None => note(format!("binance: {id}: {why}")),
         }
     }
 
@@ -379,7 +380,7 @@ impl Session {
                             Ok(Message::Text(text)) => text,
                             Ok(_) => continue,
                             Err(err) => {
-                                eprintln!("binance user data: {err}");
+                                note(format!("binance user data: {err}"));
                                 break;
                             }
                         };
@@ -396,9 +397,9 @@ impl Session {
                         }
                     }
                 }
-                Err(err) => eprintln!("binance user data: {err}"),
+                Err(err) => note(format!("binance user data: {err}")),
             }
-            eprintln!("binance user data: reconnecting");
+            note("binance user data: reconnecting".into());
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -466,7 +467,9 @@ fn fill(update: &Value, order: OrderId, instrument: &Instrument, ts: Ts) -> Opti
         qty -= commission;
         notional(price, commission, 1)
     } else {
-        eprintln!("binance: a fee of {commission} {asset} isn't counted");
+        note(format!(
+            "binance: a fee of {commission} {asset} isn't counted"
+        ));
         Money::ZERO
     };
     Some(Fill {
