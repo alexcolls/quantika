@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
 use quantika_core::{AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Ts};
 use quantika_data::binance::{self, Market};
-use quantika_data::{Catalog, NewRun, Series, yahoo};
+use quantika_data::{Catalog, History, NewRun, Series, yahoo};
 use quantika_engine::{Config, Ctx, Fees, Limits, Live, Replay, Report, Setup, Venue, stats};
 use quantika_exec::binance::{Binance, Keys};
 
@@ -39,6 +39,15 @@ pub fn label(instrument: &Instrument) -> String {
     }
 }
 
+/// `given`'s `interval` bars that opened in `from..to`, from Yahoo or Binance by its venue.
+pub fn history(given: &str, interval: Interval, from: Ts, to: Ts) -> Result<History, String> {
+    let (venue, symbol) = split_symbol(given)?;
+    match Market::from_venue(venue) {
+        Some(market) => binance::history(market, symbol, interval, from, to),
+        None => yahoo::history(symbol, interval, from, to),
+    }
+}
+
 /// Brings `given`'s `interval` bars into the catalog, from Yahoo or Binance. Yahoo's daily and
 /// weekly series are fetched whole, from `from` or the start, and replace what was there, as a
 /// dividend adjusts all the bars before it. Other series are added to from where they end, or
@@ -60,17 +69,11 @@ pub fn fetch(
             .map(|s| s.last),
         _ => None,
     };
-    let start = from.or(last);
-    let history = match market {
-        Some(market) => {
-            let first = match interval < Interval::D1 {
-                true => now() - 30 * DAY,
-                false => 0,
-            };
-            binance::history(market, symbol, interval, start.unwrap_or(first), now())?
-        }
-        None => yahoo::history(symbol, interval, start.unwrap_or(0), now())?,
+    let first = match market.is_some() && interval < Interval::D1 {
+        true => now() - 30 * DAY,
+        false => 0,
     };
+    let history = history(given, interval, from.or(last).unwrap_or(first), now())?;
     let id = catalog.put_instrument(&history.instrument).map_err(text)?;
     if history.bars.is_empty() {
         return Ok(format!("{given} {}: no new bars", interval.name()));
