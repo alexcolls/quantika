@@ -31,6 +31,11 @@ pub fn socket(home: &Path) -> PathBuf {
     home.join("live.sock")
 }
 
+/// Where the TUI's runs write what they print.
+pub fn log(home: &Path) -> PathBuf {
+    home.join("live.log")
+}
+
 /// A live run's account at a moment, taken on the engine's thread.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -287,6 +292,42 @@ pub fn serve(
     let _ = served.join();
     let _ = fs::remove_file(&path);
     result
+}
+
+/// Reads the run behind `stream` on a thread: hands `attached` the run so far and the stream
+/// to send `stop` on, then `update` each change. A dropped connection ends the run's view
+/// with an error.
+pub fn attach(
+    stream: UnixStream,
+    attached: impl FnOnce(Run, UnixStream) -> bool + Send + 'static,
+    update: impl Fn(Update) -> bool + Send + 'static,
+) {
+    thread::spawn(move || {
+        let Ok(commands) = stream.try_clone() else {
+            return;
+        };
+        let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+        let Some(run) = lines
+            .next()
+            .and_then(|line| serde_json::from_str(&line).ok())
+        else {
+            return;
+        };
+        if !attached(run, commands) {
+            return;
+        }
+        for line in lines {
+            if let Ok(said) = serde_json::from_str::<Update>(&line) {
+                let done = matches!(said, Update::Done(_));
+                if !update(said) || done {
+                    return;
+                }
+            }
+        }
+        update(Update::Done(Err(
+            "lost the live run: enter attaches again if it still runs".into(),
+        )));
+    });
 }
 
 #[cfg(test)]
