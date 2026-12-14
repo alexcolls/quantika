@@ -1,0 +1,23 @@
+---
+import { getCollection, render } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import { GITHUB } from '../lib/facts.ts';
+
+const [log] = await getCollection('changelog');
+const { Content } = await render(log);
+---
+<Base title="Changelog · Quantika" desc="Every Quantika release, generated from its Conventional Commits by semantic-release." tab="changelog">
+<main id="main" class="page">
+  <section class="block">
+    <b class="ptitle"><span>01</span>changelog</b>
+    <h1 class="big">Change<em>log</em></h1>
+    <p class="lede">Every merge to main is a release: semantic-release reads the Conventional Commits since the last tag and writes this. <a href={`${GITHUB}/releases`}>Releases on GitHub ↗</a></p>
+    <article class="doc changelog"><Content /></article>
+  </section>
+</main>
+</Base>
+<style is:global>
+  .changelog { max-width: none; padding: 0; counter-reset: none; }
+  .changelog > *::before { content: none; }
+  .changelog > h1, .changelog > h1 + p, .changelog > h1 + p + p { display: none; }
+</style>

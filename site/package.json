@@ -1,0 +1,19 @@
+{
+  "name": "quantika-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "check": "astro check",
+    "test": "node --test src/lib/*.test.ts",
+    "deploy": "astro build && wrangler deploy"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@astrojs/markdown-satteri": "^0.5.0",
+    "@types/node": "^24.19.5",
+    "astro": "^7.5.1",
+    "typescript": "^6.0.0"
+  }
+}

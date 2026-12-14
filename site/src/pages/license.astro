@@ -1,0 +1,14 @@
+---
+import Base from '../layouts/Base.astro';
+import { GITHUB, read } from '../lib/facts.ts';
+---
+<Base title="License · Quantika" desc="Quantika is open source under the Apache License 2.0." tab="">
+<main id="main" class="page">
+  <section class="block">
+    <b class="ptitle"><span>01</span>license</b>
+    <h1 class="big">Apache <em>2.0</em></h1>
+    <p class="lede">Quantika is free and open source. Use it, change it and ship it, commercially too, under the terms below. <a href={`${GITHUB}/blob/main/LICENSE`}>LICENSE on GitHub ↗</a></p>
+    <div class="code" data-lang="LICENSE"><pre style="max-height:70vh"><code>{read('LICENSE').trim()}</code></pre></div>
+  </section>
+</main>
+</Base>

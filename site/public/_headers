@@ -1,0 +1,11 @@
+# Cloudflare's static-asset headers for quantika.trade. The page talks only to itself, Binance's
+# public market data, GitHub's API (the latest release) and Google Fonts: see /privacy/.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.github.com https://data-api.binance.vision wss://data-stream.binance.vision; frame-ancestors 'none'; base-uri 'self'; form-action 'none'
+
+/install.sh
+  Content-Type: text/plain; charset=utf-8
