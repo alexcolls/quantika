@@ -2,6 +2,7 @@
 
 pub mod binance;
 pub mod catalog;
+pub mod hyperliquid;
 pub mod store;
 pub mod ticks;
 pub mod ws;
@@ -42,10 +43,21 @@ pub struct History {
 
 /// `url`'s JSON, fetched with curl, as kalipso does, so plain requests need no TLS stack here.
 fn get(url: &str, from: &str) -> std::result::Result<Value, String> {
+    curl(&[url], from)
+}
+
+/// The JSON `url` answers to `body`, posted as JSON.
+fn post(url: &str, body: &str, from: &str) -> std::result::Result<Value, String> {
+    let json = "Content-Type: application/json";
+    curl(&["-H", json, "--data-binary", body, url], from)
+}
+
+fn curl(args: &[&str], from: &str) -> std::result::Result<Value, String> {
     // Yahoo answers 429 to curl's own user agent, and now and then 500 to a request that works
     // a second later: curl tries twice more. No -f, so JSON errors come through.
     let out = Command::new("curl")
-        .args(["-sS", "-m", "30", "--retry", "2", "-A", "Mozilla/5.0", url])
+        .args(["-sS", "-m", "30", "--retry", "2", "-A", "Mozilla/5.0"])
+        .args(args)
         .stdin(Stdio::null())
         .output()
         .map_err(|err| format!("couldn't run curl: {err}"))?;
