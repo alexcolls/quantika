@@ -111,6 +111,10 @@ pub const BACKTEST_USAGE: &str =
     "backtest NAME --symbols A,B [--interval 1d] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
          [--cash 100000] [--base CCY] [--fee-bps 0] [--fee-unit 0] [--fee-min 0]
          [--slippage TICKS] [--leverage 1] [--short] [--fractional] [param=value…]
+         [--budget N]                trades with at most N of the equity: orders are sized on
+                                     it, and held within --leverage times it
+         [--max-drawdown N]          closes the positions and stops trading once equity is N
+                                     below its best
          [--ticks [--latency-ms 0]]  replays recorded ticks, filling orders on them, over the
                                      days recorded unless --from and --to say otherwise";
 
@@ -136,6 +140,10 @@ pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
         let number = |text: &String| {
             text.parse::<f64>()
                 .map_err(|_| format!("{word}: {text} isn't a number"))
+        };
+        let positive = |text: &String| match number(text)? {
+            n if n > 0.0 => Ok(n),
+            _ => Err(format!("{word} must be more than 0")),
         };
         let date = |text: &String| {
             parse_date(text).ok_or_else(|| format!("{word}: {text} isn't a YYYY-MM-DD date"))
@@ -164,6 +172,8 @@ pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
             "--slippage" => spec.config.slippage_ticks = number(value()?)? as i64,
             "--leverage" => limits.max_leverage = number(value()?)?,
             "--short" => limits.allow_short = true,
+            "--budget" => limits.budget = positive(value()?)?,
+            "--max-drawdown" => limits.max_drawdown = positive(value()?)?,
             "--fractional" => spec.config.fractional = true,
             "--ticks" => drop(spec.config.tick_latency.get_or_insert(0)),
             "--latency-ms" => {
@@ -387,7 +397,9 @@ pub const LIVE_USAGE: &str =
          simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.
          A run at Binance starts from what the account holds, the quote currency's cash and
          the symbols' assets or positions, and reads it again after a reconnect; --cash is
-         for --paper. One run at a time, which the TUI's Live tab attaches to, and starts as a process of
+         for --paper. It won't trade an account already holding more in its symbols than
+         --budget and --leverage allow, and ends once --max-drawdown has closed it out. One
+         run at a time, which the TUI's Live tab attaches to, and starts as a process of
          its own that outlives the TUI, logging to $QUANTIKA_HOME/live.log.";
 
 /// Trades the strategy `words` describe on Binance until `stop` is set, then keeps the run and
@@ -506,8 +518,13 @@ pub fn live(
         spec.symbols.join(", "),
         interval.name()
     ));
-    let mut open = 0;
+    let (mut open, mut halted) = (0, false);
     let engine_watch = |ctx: &Ctx, event: Option<&Event>| {
+        if let Some(halt) = ctx.halted()
+            && !std::mem::replace(&mut halted, true)
+        {
+            say(format!("{}  stopped trading: {halt}", fmt_ts(ctx.now())));
+        }
         match event {
             Some(Event::Fill(fill)) => say(format!(
                 "{}  fill  {} {} {} at {}, fee {}",
@@ -605,6 +622,9 @@ pub fn report_text(ran: &Ran) -> String {
     let mut out = String::new();
     for note in &ran.notes {
         out += &format!("{note}\n");
+    }
+    if let Some(halt) = ran.report.halted {
+        out += &format!("stopped trading: {halt}\n");
     }
     for (name, value) in &ran.report.metrics {
         out += &format!("{name:>18}  {}\n", stats::format(name, *value));
@@ -789,7 +809,7 @@ mod tests {
     #[test]
     fn specs_parse_options_and_parameters() {
         let spec = parse_spec(&words(
-            "sma_cross --symbols SPY,QQQ --interval 1h --from 2020-01-02 --cash 5000 --base eur --fee-bps 1.5 --short --leverage 2 --fractional fast=5 slow=50",
+            "sma_cross --symbols SPY,QQQ --interval 1h --from 2020-01-02 --cash 5000 --base eur --fee-bps 1.5 --short --leverage 2 --fractional --budget 1000 --max-drawdown 150 fast=5 slow=50",
         ))
         .unwrap();
         assert_eq!(spec.strategy, "sma_cross");
@@ -806,6 +826,9 @@ mod tests {
         );
         assert!(spec.config.limits.allow_short && spec.config.fractional);
         assert_eq!(spec.config.limits.max_leverage, 2.0);
+        let limits = spec.config.limits;
+        assert_eq!((limits.budget, limits.max_drawdown), (1000.0, 150.0));
+        assert!(parse_spec(&words("buy_hold --symbols SPY --max-drawdown 0")).is_err());
         assert_eq!(spec.params, [("fast".into(), 5.0), ("slow".into(), 50.0)]);
         for (bad, why) in [
             ("sma_cross", "which symbols? --symbols A,B"),
