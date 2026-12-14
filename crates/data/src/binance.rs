@@ -2,7 +2,8 @@
 //! market feed of best bids and offers, trades, and bars as they close.
 //!
 //! Order entry is in quantika-exec. History comes from production; the live feed from the
-//! testnet when orders go there, so fills and prices come from the same book.
+//! testnet when orders go there, so fills and prices come from the same book, and so do the
+//! bars it missed, which it fetches when it connects.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -48,10 +49,12 @@ impl Market {
             .find(|market| market.venue() == venue)
     }
 
-    fn rest(self) -> &'static str {
-        match self {
-            Market::Spot => "https://api.binance.com/api/v3",
-            Market::UsdM => "https://fapi.binance.com/fapi/v1",
+    fn rest(self, testnet: bool) -> &'static str {
+        match (self, testnet) {
+            (Market::Spot, false) => "https://api.binance.com/api/v3",
+            (Market::Spot, true) => "https://testnet.binance.vision/api/v3",
+            (Market::UsdM, false) => "https://fapi.binance.com/fapi/v1",
+            (Market::UsdM, true) => "https://testnet.binancefuture.com/fapi/v1",
         }
     }
 }
@@ -90,9 +93,9 @@ fn qty(value: &Value) -> Option<Qty> {
 /// `symbol` on `market`, as its exchange info describes it.
 pub fn instrument(market: Market, symbol: &str) -> Result<Instrument, String> {
     let url = match market {
-        Market::Spot => format!("{}/exchangeInfo?symbol={symbol}", market.rest()),
+        Market::Spot => format!("{}/exchangeInfo?symbol={symbol}", market.rest(false)),
         // It lists every contract: it can't be asked for one.
-        Market::UsdM => format!("{}/exchangeInfo", market.rest()),
+        Market::UsdM => format!("{}/exchangeInfo", market.rest(false)),
     };
     parse_instrument(market, &get(&url)?, symbol)
 }
@@ -138,10 +141,7 @@ fn parse_instrument(market: Market, info: &Value, symbol: &str) -> Result<Instru
 /// How many klines one request brings.
 const PAGE: usize = 1000;
 
-/// `symbol`'s finished `interval` bars from `from` to `to`, a page of 1000 at a time.
-///
-/// ponytail: paced to stay inside the futures request weight, so a year of minutes takes a few
-/// minutes. Bulk history comes from data.binance.vision in phase 6.
+/// `symbol`'s finished `interval` bars from `from` to `to`, from production.
 pub fn history(
     market: Market,
     symbol: &str,
@@ -150,13 +150,27 @@ pub fn history(
     to: Ts,
 ) -> Result<History, String> {
     let instrument = instrument(market, symbol)?;
+    let bars = klines(market.rest(false), symbol, interval, from, to)?;
+    Ok(History { instrument, bars })
+}
+
+/// `symbol`'s finished `interval` bars from `from` to `to` at `rest`, a page of 1000 at a time.
+///
+/// ponytail: paced to stay inside the futures request weight, so a year of minutes takes a few
+/// minutes. Bulk history comes from data.binance.vision in phase 6.
+fn klines(
+    rest: &str,
+    symbol: &str,
+    interval: Interval,
+    from: Ts,
+    to: Ts,
+) -> Result<Vec<Bar>, String> {
     let (step, now) = (interval.nanos(), now());
     let mut bars: Vec<Bar> = Vec::new();
     let mut start = from.max(0);
     while start < to {
         let url = format!(
-            "{}/klines?symbol={symbol}&interval={}&startTime={}&endTime={}&limit={PAGE}",
-            market.rest(),
+            "{rest}/klines?symbol={symbol}&interval={}&startTime={}&endTime={}&limit={PAGE}",
             interval_name(interval),
             start / MS,
             to.min(now) / MS,
@@ -172,7 +186,7 @@ pub fn history(
         }
         thread::sleep(Duration::from_millis(150));
     }
-    Ok(History { instrument, bars })
+    Ok(bars)
 }
 
 /// Klines as Binance sends them: `[open time, "open", "high", "low", "close", "volume", …]`.
@@ -287,15 +301,15 @@ fn parse_message(
 
 /// Streams `symbols`' quotes, trades and closed `interval` bars into `events`, from a thread of
 /// its own, reconnecting when a connection drops, until `events`' receiver is gone. `symbols`
-/// pairs each Binance symbol with the engine's id for it. With a `record` home, the quotes and
-/// trades are also kept there as ticks, under the venue's name, or `binance-testnet`'s.
-///
-/// ponytail: bars that close while it reconnects are missed. Fill them from the REST klines
-/// when a strategy can't skip one.
+/// pairs each Binance symbol with the engine's id for it, and `next` gives each the open time
+/// of the first bar it wants: those that close before the feed connects, or while it
+/// reconnects, come from REST as it connects. With a `record` home, the quotes and trades are
+/// also kept there as ticks, under the venue's name, or `binance-testnet`'s.
 pub fn feed(
     market: Market,
     testnet: bool,
     symbols: Vec<(String, InstrumentId)>,
+    next: Vec<Ts>,
     interval: Interval,
     events: Sender<Event>,
     record: Option<PathBuf>,
@@ -309,8 +323,13 @@ pub fn feed(
         };
         let venue = tick_venue(market, testnet);
         let recorder = record.map(|home| RefCell::new(Recorder::new(&home, &venue, &symbols)));
-        let streams =
-            (urls.iter()).map(|url| stream(url, &symbols, interval, &events, recorder.as_ref()));
+        let streams = (urls.iter()).map(|url| {
+            let missed = (url.contains("@kline_")).then(|| Missed {
+                rest: market.rest(testnet),
+                next: next.clone(),
+            });
+            stream(url, &symbols, interval, &events, recorder.as_ref(), missed)
+        });
         runtime.block_on(futures_util::future::join_all(streams));
     });
 }
@@ -323,16 +342,29 @@ pub fn tick_venue(market: Market, testnet: bool) -> String {
     }
 }
 
+/// Where a bar stream fetches the bars it missed, and the open time of each symbol's next one.
+struct Missed {
+    rest: &'static str,
+    next: Vec<Ts>,
+}
+
 async fn stream(
     url: &str,
     symbols: &[(String, InstrumentId)],
     interval: Interval,
     events: &Sender<Event>,
     recorder: Option<&RefCell<Recorder>>,
+    mut missed: Option<Missed>,
 ) {
     loop {
         match ws::connect(url).await {
             Ok(mut socket) => {
+                // Connected first, so no bar closes unseen between the two.
+                if let Some(missed) = &mut missed
+                    && !catch_up(missed, symbols, interval, events).await
+                {
+                    return;
+                }
                 while let Some(message) = socket.next().await {
                     match message {
                         Ok(Message::Text(text)) => {
@@ -341,6 +373,11 @@ async fn stream(
                             else {
                                 continue;
                             };
+                            if let (Some(missed), Event::Bar { id, bar, .. }) = (&mut missed, event)
+                                && let Some(k) = symbols.iter().position(|(_, s)| *s == id)
+                            {
+                                missed.next[k] = missed.next[k].max(bar.ts + interval.nanos());
+                            }
                             if events.send(event).is_err() {
                                 return; // Nobody is listening any more.
                             }
@@ -361,6 +398,63 @@ async fn stream(
         note("binance feed: reconnecting".into());
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// Sends the bars that closed since each symbol's next one in `missed`, from REST, as the stream
+/// only sends bars as they close. Says how many it found, and what it couldn't fetch, which a
+/// later bar then skips over. False once nobody listens.
+async fn catch_up(
+    missed: &mut Missed,
+    symbols: &[(String, InstrumentId)],
+    interval: Interval,
+    events: &Sender<Event>,
+) -> bool {
+    let (step, to) = (interval.nanos(), now());
+    let mut found = Vec::new();
+    for (k, (symbol, id)) in symbols.iter().enumerate() {
+        let from = missed.next[k];
+        if from + step > to {
+            continue; // None has closed since.
+        }
+        let (rest, name) = (missed.rest, symbol.clone());
+        // curl blocks, and the other streams run on this thread.
+        let fetched = tokio::task::spawn_blocking(move || klines(rest, &name, interval, from, to));
+        match fetched
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|got| got)
+        {
+            Ok(bars) => found.extend(bars.into_iter().map(|bar| (k, *id, bar))),
+            Err(err) => note(format!("binance feed: {symbol}'s missed bars: {err}")),
+        }
+    }
+    let caught = caught_up(found, &mut missed.next, step);
+    if !caught.is_empty() {
+        note(format!(
+            "binance feed: caught up on {} bar(s) from REST",
+            caught.len()
+        ));
+    }
+    caught.into_iter().all(|event| events.send(event).is_ok())
+}
+
+/// The events for bars `found` from REST, each with its symbol's index, in time order, less any
+/// already had, with each symbol's next bar moved past them.
+fn caught_up(mut found: Vec<(usize, InstrumentId, Bar)>, next: &mut [Ts], step: Ts) -> Vec<Event> {
+    found.sort_by_key(|(_, _, bar)| bar.ts);
+    (found.into_iter())
+        .filter_map(|(k, id, bar)| {
+            if bar.ts < next[k] {
+                return None;
+            }
+            next[k] = bar.ts + step;
+            Some(Event::Bar {
+                id,
+                ts: bar.ts + step,
+                bar,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -417,6 +511,33 @@ mod tests {
 
         let other = spot.replace("BTCUSDT", "ETHUSDT");
         assert_eq!(parse(&other), None, "a symbol it wasn't asked for");
+    }
+
+    #[test]
+    fn missed_bars_go_out_in_time_order_once() {
+        let (a, b) = (InstrumentId(0), InstrumentId(5));
+        let bar = |minute: i64| Bar {
+            ts: minute * 60_000 * MS,
+            ..Bar::default()
+        };
+        // A had bars to minute 9, B to minute 10, when the stream dropped at minute 12.
+        let mut next = [bar(10).ts, bar(11).ts];
+        let found = vec![
+            (0, a, bar(10)),
+            (0, a, bar(11)),
+            (1, b, bar(10)), // Had already.
+            (1, b, bar(11)),
+        ];
+        let sent: Vec<_> = caught_up(found, &mut next, 60_000 * MS)
+            .into_iter()
+            .map(|event| match event {
+                Event::Bar { id, ts, bar } => (id, bar.ts / (60_000 * MS), ts - bar.ts),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let minute = 60_000 * MS;
+        assert_eq!(sent, [(a, 10, minute), (a, 11, minute), (b, 11, minute)]);
+        assert_eq!(next, [bar(12).ts, bar(12).ts]);
     }
 
     #[test]

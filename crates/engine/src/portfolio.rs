@@ -141,6 +141,27 @@ impl Portfolio {
         }
     }
 
+    /// Takes `qty` of `id` at average price `avg` as held, as the venue says the account does:
+    /// no trade, and cash stays. Without `avg`, an unchanged position keeps its own, and
+    /// another takes the last price.
+    pub fn hold(&mut self, id: InstrumentId, qty: Qty, avg: Option<Price>) {
+        let i = id.index();
+        let old = self.positions[i];
+        self.value[self.currency_of[i]] += raw(self.last[i], qty - old.qty, self.multiplier[i]);
+        let avg = match avg {
+            _ if qty.is_zero() => Price::ZERO,
+            Some(avg) => avg,
+            None if qty == old.qty => old.avg,
+            None => self.last[i],
+        };
+        self.positions[i] = Position { qty, avg, ..old };
+    }
+
+    /// Sets the cash in the base currency, as the venue says the account holds.
+    pub fn set_cash(&mut self, cash: Money) {
+        self.cash[0] = cash;
+    }
+
     pub fn apply(&mut self, fill: &Fill) {
         let i = fill.inst.index();
         let (currency, multiplier) = (self.currency_of[i], self.multiplier[i]);
@@ -255,6 +276,32 @@ mod tests {
         );
         p.mark(es, Price::from_f64(99.0));
         assert_eq!(p.equity(), 10_250.0);
+    }
+
+    #[test]
+    fn held_positions_come_from_the_venue_without_trading() {
+        let mut p = usd(&[instrument("A", "USD", 1)]);
+        let a = InstrumentId(0);
+        p.mark(a, Price::from_f64(110.0));
+        // A futures account: 5 bought at 90, with its wallet's cash less their cost.
+        p.hold(a, Qty::from_f64(5.0), Some(Price::from_f64(90.0)));
+        p.set_cash(Money::from_f64(1_000.0 - 450.0));
+        assert_eq!(
+            p.equity(),
+            1_100.0,
+            "1,000 in the wallet and 100 unrealized"
+        );
+        assert_eq!(p.position(a).avg, Price::from_f64(90.0));
+        assert_eq!((p.trades.len(), p.traded), (0, 0.0), "no trade");
+        // Spot says no price: the same quantity keeps the run's, another takes the last price.
+        p.hold(a, Qty::from_f64(5.0), None);
+        assert_eq!(p.position(a).avg, Price::from_f64(90.0));
+        p.hold(a, Qty::from_f64(-2.0), None);
+        assert_eq!(p.position(a).avg, Price::from_f64(110.0));
+        p.mark(a, Price::from_f64(100.0));
+        assert_eq!(p.equity(), 550.0 - 200.0, "short 2 marked at 100");
+        p.hold(a, Qty::ZERO, None);
+        assert_eq!((p.position(a).avg, p.equity()), (Price::ZERO, 550.0));
     }
 
     #[test]

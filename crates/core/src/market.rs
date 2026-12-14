@@ -62,12 +62,17 @@ pub enum Event {
         order: OrderId,
         ts: Ts,
     },
+    /// The live venue has read the account, as a run starts and after it reconnects: the
+    /// engine takes what it holds from its venue's `account()` (quantika-engine's `Venue`).
+    Account {
+        ts: Ts,
+    },
 }
 
 impl Event {
     pub fn ts(&self) -> Ts {
         match self {
-            Event::Bar { ts, .. } | Event::Closed { ts, .. } => *ts,
+            Event::Bar { ts, .. } | Event::Closed { ts, .. } | Event::Account { ts } => *ts,
             Event::Quote { quote, .. } => quote.ts,
             Event::Trade { trade, .. } => trade.ts,
             Event::Fill(fill) => fill.ts,

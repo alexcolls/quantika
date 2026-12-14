@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0B0E14"/>
+  <defs><linearGradient id="f0" gradientUnits="userSpaceOnUse" x1="206.4" y1="294.3" x2="206.4" y2="416.0"><stop offset="0" stop-color="#A8ACB1"/><stop offset="1" stop-color="#898C92"/></linearGradient><linearGradient id="f1" gradientUnits="userSpaceOnUse" x1="306.1" y1="211.2" x2="306.1" y2="416.0"><stop offset="0" stop-color="#71747B"/><stop offset="1" stop-color="#51555C"/></linearGradient><linearGradient id="f2" gradientUnits="userSpaceOnUse" x1="246.3" y1="211.2" x2="246.3" y2="332.9"><stop offset="0" stop-color="#5BE9F5"/><stop offset="1" stop-color="#0596A8"/></linearGradient><linearGradient id="f3" gradientUnits="userSpaceOnUse" x1="265.7" y1="96.0" x2="265.7" y2="262.2"><stop offset="0" stop-color="#DFE3E7"/><stop offset="1" stop-color="#C0C3C8"/></linearGradient><linearGradient id="f4" gradientUnits="userSpaceOnUse" x1="186.0" y1="179.1" x2="186.0" y2="300.8"><stop offset="0" stop-color="#A8ACB1"/><stop offset="1" stop-color="#898C92"/></linearGradient><filter id="fglow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10.0"/></filter></defs>
+  <polygon points="246.3,416.0 126.6,332.9 246.3,294.3" fill="url(#f0)" stroke="url(#f0)" stroke-width="0.6" stroke-linejoin="round"/>
+  <polygon points="365.9,211.2 365.9,332.9 246.3,416.0 246.3,294.3" fill="url(#f1)" stroke="url(#f1)" stroke-width="0.6" stroke-linejoin="round"/>
+  <polygon points="126.6,332.9 246.3,249.8 365.9,211.2 246.3,294.3" fill="url(#f2)" stroke="url(#f2)" stroke-width="0.6" stroke-linejoin="round"/>
+  <polygon points="146.1,179.1 265.7,96.0 385.4,179.1 265.7,262.2" fill="url(#f3)" stroke="url(#f3)" stroke-width="0.6" stroke-linejoin="round"/>
+  <polygon points="146.1,300.8 146.1,179.1 265.7,262.2" fill="url(#f4)" stroke="url(#f4)" stroke-width="0.6" stroke-linejoin="round"/>
+  <g filter="url(#fglow)" opacity="0.55"><polygon points="126.6,332.9 246.3,249.8 365.9,211.2 246.3,294.3" fill="#5BE9F5"/></g>
+</svg>

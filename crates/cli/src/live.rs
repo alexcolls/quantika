@@ -125,7 +125,11 @@ fn snapshots(mut send: impl FnMut(Snapshot)) -> impl FnMut(&Ctx, Option<&Event>)
             lag = Some(now() - trade.ts);
         }
         let closed = matches!(event, Some(Event::Bar { id, .. }) if ctx.traded().contains(id));
-        let news = closed || matches!(event, None | Some(Event::Fill(_) | Event::Closed { .. }));
+        let news = closed
+            || matches!(
+                event,
+                None | Some(Event::Fill(_) | Event::Closed { .. } | Event::Account { .. })
+            );
         if news || sent.is_none_or(|at| at.elapsed() >= SNAP_EVERY) {
             sent = Some(Instant::now());
             send(Snapshot::of(ctx, closed, lag));

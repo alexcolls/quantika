@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Quantika
+Comment=Low-latency algorithmic and agentic trading engine
+Exec=@BIN@/quantika
+Icon=quantika
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=quantika

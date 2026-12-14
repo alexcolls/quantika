@@ -385,7 +385,9 @@ pub const LIVE_USAGE: &str =
          Trades on Binance's testnet until Ctrl+C or SIGTERM, with QUANTIKA_BINANCE_KEY and
          QUANTIKA_BINANCE_SECRET_FILE, its Ed25519 private key; --paper fills orders on the
          simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.
-         One run at a time, which the TUI's Live tab attaches to, and starts as a process of
+         A run at Binance starts from what the account holds, the quote currency's cash and
+         the symbols' assets or positions, and reads it again after a reconnect; --cash is
+         for --paper. One run at a time, which the TUI's Live tab attaches to, and starts as a process of
          its own that outlives the TUI, logging to $QUANTIKA_HOME/live.log.";
 
 /// Trades the strategy `words` describe on Binance until `stop` is set, then keeps the run and
@@ -395,8 +397,7 @@ pub const LIVE_USAGE: &str =
 ///
 /// Its feed's quotes and trades are recorded as ticks under the catalog's home.
 ///
-/// ponytail: live bars aren't stored, and the run starts flat with `--cash`, whatever the
-/// account holds. Reconcile with the account when runs outlive a session.
+/// ponytail: live bars aren't stored.
 pub fn live(
     catalog: &Catalog,
     words: &[String],
@@ -470,8 +471,25 @@ pub fn live(
     };
 
     let (events, received) = mpsc::channel();
+    // The venue first: it reads the account, which the run then starts from, before any bar.
+    let (mode, venue): (_, Option<Box<dyn Venue>>) = match (paper, mainnet) {
+        (true, _) => ("paper", None),
+        (false, mainnet) => {
+            let keys = Keys::from_env()?;
+            let instruments = setup.instruments.clone();
+            let binance = Binance::connect(market, mainnet, keys, instruments, events.clone())?;
+            (
+                if mainnet { "MAINNET" } else { "testnet" },
+                Some(Box::new(binance)),
+            )
+        }
+    };
     let symbols = (setup.instruments.iter())
         .map(|i| (i.symbol.clone(), i.id))
+        .collect();
+    // The bars after the history's: those that closed since it was fetched come from REST.
+    let next = (setup.series.iter())
+        .map(|bars| bars.last().map_or(from, |bar| bar.ts + interval.nanos()))
         .collect();
     let testnet = !paper && !mainnet;
     let home = catalog.home().to_owned();
@@ -481,26 +499,7 @@ pub fn live(
             .join(binance::tick_venue(market, testnet))
             .display()
     ));
-    binance::feed(
-        market,
-        testnet,
-        symbols,
-        interval,
-        events.clone(),
-        Some(home),
-    );
-    let (mode, venue): (_, Option<Box<dyn Venue>>) = match (paper, mainnet) {
-        (true, _) => ("paper", None),
-        (false, mainnet) => {
-            let keys = Keys::from_env()?;
-            let instruments = setup.instruments.clone();
-            let binance = Binance::connect(market, mainnet, keys, instruments, events)?;
-            (
-                if mainnet { "MAINNET" } else { "testnet" },
-                Some(Box::new(binance)),
-            )
-        }
-    };
+    binance::feed(market, testnet, symbols, next, interval, events, Some(home));
     say(format!(
         "{} {mode} on {}, {} bars: warmed up on {warm} bars",
         entry.name,

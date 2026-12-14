@@ -9,7 +9,7 @@ pub mod sim;
 pub mod stats;
 
 pub use engine::{
-    Config, Ctx, Engine, Live, Report, Setup, Strategy, Venue, backtest, live, replay,
+    Account, Config, Ctx, Engine, Live, Report, Setup, Strategy, Venue, backtest, live, replay,
 };
 pub use replay::{Merge, Replay};
 pub use risk::{Limits, Reject};
