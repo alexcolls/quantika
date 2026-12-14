@@ -402,6 +402,25 @@ pub const LIVE_USAGE: &str =
          run at a time, which the TUI's Live tab attaches to, and starts as a process of
          its own that outlives the TUI, logging to $QUANTIKA_HOME/live.log.";
 
+/// The spec of the live run `words` describe, with 1m bars unless they say otherwise; the words
+/// it was parsed from, which leave out --paper and --mainnet; and whether they ask for those.
+pub fn live_spec(words: &[String]) -> Result<(Spec, Vec<String>, bool, bool), String> {
+    let flag = |name: &str| words.iter().any(|word| word == name);
+    let (paper, mainnet) = (flag("--paper"), flag("--mainnet"));
+    if paper && mainnet {
+        return Err("--paper or --mainnet, not both".into());
+    }
+    let mut words: Vec<String> = (words.iter())
+        .filter(|word| !matches!(word.as_str(), "--paper" | "--mainnet"))
+        .cloned()
+        .collect();
+    if !words.iter().any(|word| word == "--interval") {
+        words.extend(["--interval".into(), "1m".into()]);
+    }
+    let spec = parse_spec(&words)?;
+    Ok((spec, words, paper, mainnet))
+}
+
 /// Trades the strategy `words` describe on Binance until `stop` is set, then keeps the run and
 /// returns its report. It warms up on the last 1000 bars, or those from `--from`. Lines like
 /// fills and closed bars go to `say`; `watch` sees the account after every event, and every
@@ -417,19 +436,7 @@ pub fn live(
     say: &mut dyn FnMut(String),
     watch: &mut dyn FnMut(&Ctx, Option<&Event>),
 ) -> Result<String, String> {
-    let flag = |name: &str| words.iter().any(|word| word == name);
-    let (paper, mainnet) = (flag("--paper"), flag("--mainnet"));
-    if paper && mainnet {
-        return Err("--paper or --mainnet, not both".into());
-    }
-    let mut words: Vec<String> = (words.iter())
-        .filter(|word| !matches!(word.as_str(), "--paper" | "--mainnet"))
-        .cloned()
-        .collect();
-    if !words.iter().any(|word| word == "--interval") {
-        words.extend(["--interval".into(), "1m".into()]);
-    }
-    let spec = parse_spec(&words)?;
+    let (spec, words, paper, mainnet) = live_spec(words)?;
     let entry = strategy(&spec.strategy)?;
     let interval = spec.interval;
     let mut market = None;
