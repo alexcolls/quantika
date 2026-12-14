@@ -4,6 +4,16 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.7.0](https://github.com/alexcolls/quantika/compare/v0.6.0...v0.7.0) (2026-12-14)
+
+### Features
+
+* **cli:** require a budget and a drawdown limit on mainnet ([e062cb2](https://github.com/alexcolls/quantika/commit/e062cb29240bc366326368906d7ba9de1150380d))
+
+### Code Refactoring
+
+* **cli:** parse a live run's words in one place ([b8c147d](https://github.com/alexcolls/quantika/commit/b8c147d4128c95d72c597c0c5552e5f5526f674b))
+
 ## [0.6.0](https://github.com/alexcolls/quantika/compare/v0.5.1...v0.6.0) (2026-12-14)
 
 ### Features
