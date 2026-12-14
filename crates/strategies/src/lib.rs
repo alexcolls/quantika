@@ -6,7 +6,11 @@
 pub mod buy_hold;
 pub mod sma_cross;
 
+use quantika_core::{Event, Ts};
 use quantika_engine::{Live, Report, Setup};
+
+/// Recorded ticks, as one stream of events per instrument.
+pub type Ticks<'t> = Vec<Box<dyn Iterator<Item = Event> + 't>>;
 
 /// A strategy's parameters, with their defaults filled in.
 pub struct Params(Vec<(&'static str, f64)>);
@@ -28,6 +32,7 @@ pub struct Entry {
     pub params: &'static [(&'static str, f64)],
     backtest: fn(&Setup, &Params) -> Result<Report, String>,
     live: fn(&Setup, &Params, Live) -> Result<Report, String>,
+    replay: fn(&Setup, &Params, Ts, Ticks<'_>) -> Result<Report, String>,
 }
 
 impl Entry {
@@ -44,6 +49,17 @@ impl Entry {
         live: Live,
     ) -> Result<Report, String> {
         (self.live)(setup, &self.params(given)?, live)
+    }
+
+    /// Replays it over recorded `ticks` from `from`, warmed up on `setup`'s bars before.
+    pub fn replay(
+        &self,
+        setup: &Setup,
+        given: &[(String, f64)],
+        from: Ts,
+        ticks: Ticks<'_>,
+    ) -> Result<Report, String> {
+        (self.replay)(setup, &self.params(given)?, from, ticks)
     }
 
     fn params(&self, given: &[(String, f64)]) -> Result<Params, String> {

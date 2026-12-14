@@ -13,7 +13,7 @@ use quantika_core::{
 };
 
 use crate::portfolio::Portfolio;
-use crate::replay::Replay;
+use crate::replay::{Merge, Replay};
 use crate::risk::{Limits, Reject};
 use crate::sim::{Fees, SimVenue};
 use crate::stats::{self, Activity};
@@ -514,6 +514,30 @@ pub fn backtest<S: Strategy>(strategy: S, setup: &Setup) -> Result<Report, Strin
     Ok(engine.finish())
 }
 
+/// Runs `strategy` over recorded ticks: warmed up on `setup`'s bars that closed by `from`, then
+/// through the rest of its bars and `ticks`, each instrument's events in time order, merged,
+/// with orders filled on the ticks unless `setup` says otherwise.
+pub fn replay<'t, S: Strategy>(
+    strategy: S,
+    setup: &Setup,
+    from: Ts,
+    ticks: Vec<Box<dyn Iterator<Item = Event> + 't>>,
+) -> Result<Report, String> {
+    let mut engine = Engine::new(strategy, setup)?;
+    let length = setup.interval.nanos();
+    let (warm, rest): (Vec<&[Bar]>, Vec<&[Bar]>) = (setup.series.iter())
+        .map(|bars| bars.split_at(bars.partition_point(|bar| bar.ts + length <= from)))
+        .unzip();
+    engine.warm_up(Replay::new(&warm, setup.interval));
+    let mut sources: Vec<Box<dyn Iterator<Item = Event> + '_>> =
+        vec![Box::new(Replay::new(&rest, setup.interval))];
+    sources.extend(ticks);
+    for event in Merge::new(sources) {
+        engine.on_event(event);
+    }
+    Ok(engine.finish())
+}
+
 /// Sees the account after each event of a live run, and every quarter second with none. The
 /// run ends when it returns false.
 pub type Watch<'w> = Box<dyn FnMut(&Ctx, Option<&Event>) -> bool + 'w>;
@@ -608,6 +632,44 @@ mod tests {
         fn on_bar(&mut self, ctx: &mut Ctx, id: InstrumentId, bar: &Bar) {
             (self.0)(ctx, id, bar);
         }
+    }
+
+    #[test]
+    fn a_replay_warms_up_on_earlier_bars_then_fills_on_quotes_after_the_latency() {
+        let series = bars(&[(100.0, 100.0, 100.0, 100.0); 3]); // Closing on days 1, 2 and 3.
+        let config = Config {
+            tick_latency: Some(10),
+            ..Config::default()
+        };
+        let mut placed = Vec::new();
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
+            let order = ctx.submit(id, Side::Buy, Qty::from_f64(1.0), OrderKind::Market);
+            placed.push((ctx.now() / DAY, order.is_ok()));
+        });
+        let quote = |ts: Ts, ask: f64| Event::Quote {
+            id: InstrumentId(0),
+            quote: Quote {
+                ts,
+                bid: Price::from_f64(ask - 1.0),
+                bid_qty: Qty::from_f64(1.0),
+                ask: Price::from_f64(ask),
+                ask_qty: Qty::from_f64(1.0),
+            },
+        };
+        let ticks = vec![quote(3 * DAY + 5, 101.0), quote(3 * DAY + 10, 102.0)];
+        let setup = setup(vec![&series], config);
+        let report = replay(script, &setup, 2 * DAY, vec![Box::new(ticks.into_iter())]).unwrap();
+        assert_eq!(
+            placed,
+            [(1, false), (2, false), (3, true)],
+            "days 1 and 2 warm it up"
+        );
+        let fill = report.fills[0];
+        assert_eq!(
+            (report.fills.len(), fill.ts, fill.price.to_f64()),
+            (1, 3 * DAY + 10, 102.0)
+        );
+        assert_eq!(report.events, 3, "one bar and two quotes after the warm-up");
     }
 
     #[test]
