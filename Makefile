@@ -56,11 +56,19 @@ coverage:
 build:
 	cargo build --release --locked
 
-# quantika-cli and the quantika window, into ~/.cargo/bin.
+# Where cargo install puts binaries, and where the desktop looks for menu entries and icons.
+CARGO_BIN := $(or $(CARGO_INSTALL_ROOT),$(CARGO_HOME),$(HOME)/.cargo)/bin
+DATA_HOME := $(or $(XDG_DATA_HOME),$(HOME)/.local/share)
+
+# quantika-cli and the quantika window, into ~/.cargo/bin, and the window's menu entry and icon.
+# The entry names the binary by its full path: a menu launch may not have ~/.cargo/bin on PATH.
 .PHONY: install
 install:
 	cargo install --locked --path crates/cli
 	cargo install --locked --path desktop
+	install -Dm644 assets/brand/icon.svg $(DATA_HOME)/icons/hicolor/scalable/apps/quantika.svg
+	mkdir -p $(DATA_HOME)/applications
+	sed 's|@BIN@|$(CARGO_BIN)|' desktop/quantika.desktop > $(DATA_HOME)/applications/quantika.desktop
 
 # Checks commit messages and refuses pushes straight to main. See CONTRIBUTING.md.
 .PHONY: hooks
