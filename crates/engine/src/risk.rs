@@ -9,6 +9,9 @@ pub struct Limits {
     pub allow_short: bool,
     /// The most one order may be worth, in the base currency.
     pub max_order_value: f64,
+    /// The most of the account's equity the run trades with, in the base currency: it sizes
+    /// orders on, and keeps gross exposure within `max_leverage` times, the lesser of the two.
+    pub budget: f64,
 }
 
 impl Default for Limits {
@@ -17,6 +20,7 @@ impl Default for Limits {
             max_leverage: 1.0,
             allow_short: false,
             max_order_value: f64::INFINITY,
+            budget: f64::INFINITY,
         }
     }
 }

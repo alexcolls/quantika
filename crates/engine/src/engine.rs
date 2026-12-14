@@ -244,6 +244,11 @@ impl<'a> Ctx<'a> {
         self.portfolio.equity()
     }
 
+    /// The equity orders are sized on and the leverage limit applies to: within the budget.
+    fn trading_equity(&self) -> f64 {
+        self.equity().min(self.config.limits.budget)
+    }
+
     pub fn open_orders(&self, id: InstrumentId) -> &[Order] {
         self.venue.open(id)
     }
@@ -314,7 +319,7 @@ impl<'a> Ctx<'a> {
                 })
                 .sum();
             let gross = before + added;
-            let equity = self.equity();
+            let equity = self.trading_equity();
             if gross > limits.max_leverage * equity * (1.0 + 1e-9) {
                 return Err(Reject::Leverage { gross, equity });
             }
@@ -346,7 +351,7 @@ impl<'a> Ctx<'a> {
         if self.seen[id.index()] == 0 || unit == 0.0 {
             return Err(Reject::NoPrice);
         }
-        let target = Qty::from_f64(weight * self.equity() / unit);
+        let target = Qty::from_f64(weight * self.trading_equity() / unit);
         let target = match self.config.fractional {
             true => target,
             false => target.floor_to(self.instruments[id.index()].lot),
@@ -813,6 +818,37 @@ mod tests {
                 Err(leverage),
                 Ok(OrderId(2))
             ]
+        );
+    }
+
+    #[test]
+    fn a_budget_sizes_orders_and_caps_what_is_held() {
+        let series = bars(&[(100.0, 100.0, 100.0, 100.0); 2]);
+        let mut tried = Vec::new();
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
+            if ctx.bars(id).len() == 1 {
+                tried.push(ctx.target_weight(id, 1.0));
+                let one = ctx.submit(id, Side::Buy, Qty::from_f64(1.0), OrderKind::Market);
+                tried.push(one.map(Some));
+            }
+        });
+        let config = Config {
+            limits: Limits {
+                budget: 10_000.0,
+                ..Limits::default()
+            },
+            ..Config::default()
+        };
+        let report = backtest(script, &setup(vec![&series], config)).unwrap();
+        let leverage = Reject::Leverage {
+            gross: 10_100.0,
+            equity: 10_000.0,
+        };
+        assert_eq!(tried, [Ok(Some(OrderId(1))), Err(leverage)]);
+        assert_eq!(
+            report.fills[0].qty.to_f64(),
+            100.0,
+            "10,000 of the 100,000, at 100"
         );
     }
 
