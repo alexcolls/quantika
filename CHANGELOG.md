@@ -4,6 +4,17 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.8.0](https://github.com/nexow-ai/quantika/compare/v0.7.0...v0.8.0) (2026-12-14)
+
+### Features
+
+* **site:** credit Nexow in the footer ([84ce4a3](https://github.com/nexow-ai/quantika/commit/84ce4a336685a3839bee74fa23d90ee231afc928))
+
+### Bug Fixes
+
+* **exec:** take what is left of orders filled while disconnected ([3aa70d3](https://github.com/nexow-ai/quantika/commit/3aa70d3e221def36ab02a3136ccf6f89c00a2e6c))
+* **live:** keep deposits and withdrawals out of the drawdown limit ([ae3f754](https://github.com/nexow-ai/quantika/commit/ae3f754e3ea735be6711085cca057b51a490ee35))
+
 ## [0.7.0](https://github.com/alexcolls/quantika/compare/v0.6.0...v0.7.0) (2026-12-14)
 
 ### Features
