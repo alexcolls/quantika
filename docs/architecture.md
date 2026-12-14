@@ -33,9 +33,9 @@ Everything a strategy sees is an `Event`, handled one at a time by `Engine::on_e
 
 | Event | Comes from | What the engine does |
 |---|---|---|
-| `Bar` | `Replay`, or the live feed when a bar closes | Fills resting simulated orders against it, marks the position, calls `on_bar` |
-| `Quote` | The live feed | Keeps the best bid and offer, calls `on_quote` |
-| `Trade` | The live feed | Marks the position at its price, calls `on_trade` |
+| `Bar` | `Replay`, or the live feed when a bar closes | Fills resting simulated orders against it when fills are on bars, marks the position, calls `on_bar` |
+| `Quote` | The live feed, or recorded ticks | Keeps the best bid and offer, fills simulated orders it reaches when fills are on ticks, calls `on_quote` |
+| `Trade` | The live feed, or recorded ticks | Marks the position at its price, fills simulated limits it reaches when fills are on ticks, calls `on_trade` |
 | `Fill` | The live venue | Applies it to the portfolio, calls `on_fill` |
 | `Closed` | The live venue | Forgets the order: filled, cancelled or refused |
 
@@ -45,7 +45,14 @@ close time, and by instrument at the same time, so a replay is the same on every
 A **live run** first warms the strategy up on stored history through the same `Replay`, with its
 orders refused (`Reject::WarmingUp`), so its indicators are ready; then it feeds the engine from
 a channel that the live feed and the venue write to. With no venue — a paper run — the simulator
-fills orders as in a backtest.
+fills orders on the live quotes and trades, as a tick replay does, so a paper run and the replay
+of its ticks fill alike.
+
+A **tick replay** (`backtest --ticks`) replays what live runs recorded. It warms the strategy up
+on the bars that closed before the first tick, then feeds it the rest of the bars and the recorded
+quotes and trades, merged in time order by `replay::Merge`, which breaks ties by source so every
+run is the same. Ticks replay at the time each one reached us, so the strategy sees them when the
+live engine did.
 
 A bar's `ts` is when it opened. The engine hands it out when it closes, at `ts + interval`, and a
 strategy can only read bars that have closed (`Ctx::bars`): there is no look-ahead to opt out of.
@@ -66,6 +73,11 @@ position to a share of equity. See [Strategies](./strategies.md).
 
 ## Orders and fills in the simulator
 
+The simulator fills orders on bars in a backtest, and on quotes and trades in a tick replay or a
+paper run (`Config::tick_latency` set).
+
+### On bars
+
 An order can fill from the next bar of its instrument on, never the one it was placed on:
 
 - **market** orders fill at the bar's open;
@@ -78,8 +90,25 @@ Markets go first, then stops, then limits: when a stop and a limit are both in o
 taken to have come first, the worse case. Market and stop orders pay `--slippage` ticks past
 their price. Fees are basis points of the fill's value plus an amount per unit, with a minimum.
 
-Every order fills whole, whatever the bar's volume. That is fine while orders are small next to
-the market's volume; cap fills at a share of volume before it is not.
+### On ticks
+
+An order reaches the simulated venue `--latency-ms` after it is placed (zero by default, and in
+paper runs). Then:
+
+- a **market** order takes the touch — the ask for a buy, the bid for a sell — plus slippage;
+- a **stop** triggers when the touch reaches it, and takes the touch, plus slippage;
+- a **limit** that crosses the touch when it arrives takes the touch. Otherwise it waits in the
+  queue at its price, behind the size already showing there, or first if it betters the best
+  price. Trades at its price use up the queue ahead of it, and it fills at its own price when its
+  turn comes, or when the market trades or quotes through it.
+
+Only the best bid and offer are recorded, not the book: a limit priced behind the best joins the
+back of all the size showing at its price once that price becomes the best.
+
+### Either way
+
+Every order fills whole, whatever the bar's volume or the trades' size. That is fine while orders
+are small next to the market's volume; cap fills at a share of volume before it is not.
 
 ## Risk
 

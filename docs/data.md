@@ -18,8 +18,8 @@ $QUANTIKA_HOME/
 Point `QUANTIKA_HOME` somewhere else to keep separate sets of data, as the end-to-end tests do.
 
 The terminal app's settings and each project's session — its Terminal tabs and Monitor tabs — are
-not data, and live apart from it: `~/.config/quantika/config.json` and `~/.config/quantika/sessions/`
-(under `$XDG_CONFIG_HOME` if that is set).
+not data, and live apart from it: `~/.config/quantika/config.json` and
+`~/.config/quantika/sessions/` (under `$XDG_CONFIG_HOME` if that is set).
 
 ## Bar files
 
@@ -50,9 +50,10 @@ last record, from a crash mid-append, is left out on read and cut off on the nex
 
 ## Tick files
 
-Every live run records the quotes and trades its feed receives, so later work can replay what the
-engine actually saw. Testnet ticks go under the venue's name with `-testnet` after it
-(`binance-testnet`, `binance-usdm-testnet`), apart from the market's.
+Every live run records the quotes and trades its feed receives, so `backtest --ticks` can replay
+what the engine actually saw ([Live trading](./live.md#replaying-a-run)). Testnet ticks go under the
+venue's name with `-testnet` after it (`binance-testnet`, `binance-usdm-testnet`), apart from the
+market's.
 
 ```text
 header   bytes 0..8    magic "QKTICK01"

@@ -36,7 +36,7 @@ This file is the tour. Depth lives in [docs/](./docs/README.md).
 | [Architecture](./docs/architecture.md) | The crates, the one engine loop, events, the simulated venue, risk, metrics |
 | [Data](./docs/data.md) | `$QUANTIKA_HOME`, the bar and tick file formats, the catalog, what `fetch` does per source |
 | [Strategies](./docs/strategies.md) | Writing one, registering it, testing it |
-| [Live trading](./docs/live.md) | Testnet, paper and mainnet; Binance keys; the live daemon and its socket |
+| [Live trading](./docs/live.md) | Testnet, paper and mainnet; Binance keys; replaying a run's ticks; the live daemon and its socket |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Branches, Conventional Commits, the test lanes, CI, releases |
 | [SECURITY.md](./SECURITY.md) | Reporting a vulnerability, and handling exchange keys |
 | [CHANGELOG.md](./CHANGELOG.md) | Every version, generated from the commit history |
@@ -67,7 +67,7 @@ Binaries are built for the CPU they are built on (`target-cpu=native` in
 | `fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]` | Brings bars into the catalog. `SPY` is Yahoo's, `binance:BTCUSDT` Binance spot, `binance-usdm:BTCUSDT` its futures |
 | `ls` | The catalog's series: symbol, interval, bar count, first and last date |
 | `strategies` | The registered strategies and their parameters |
-| `backtest NAME --symbols A,B [options] [param=value…]` | Runs a strategy over stored bars, prints its metrics and keeps the run |
+| `backtest NAME --symbols A,B [options] [param=value…]` | Runs a strategy over stored bars, or with `--ticks` over the ticks live runs recorded, prints its metrics and keeps the run |
 | `live NAME --symbols binance:A [options] [--paper \| --mainnet]` | Trades a strategy live until Ctrl+C or SIGTERM — see [Live trading](./docs/live.md) |
 | `bench [--instruments 100] [--bars 100000]` | How fast the engine replays and backtests, best and median of three |
 
@@ -78,6 +78,7 @@ Intervals are `1m`, `5m`, `15m`, `30m`, `1h`, `1d` and `1wk`. `backtest`'s optio
 --cash 100000  --base CCY        (the symbols' shared currency, else USD)
 --fee-bps 0    --fee-unit 0      --fee-min 0
 --slippage TICKS  --leverage 1   --short  --fractional
+--ticks  --latency-ms 0         (replay recorded ticks, filling orders on them)
 ```
 
 Symbols priced in another currency than `--base` are valued with Yahoo's FX rate, which
