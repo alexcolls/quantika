@@ -1,0 +1,69 @@
+---
+// A doc, in quantika-cli's panes: the Explorer's files and outline, the page, its outline.
+import { render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import { GITHUB } from '../../lib/facts.ts';
+import { docs } from '../../lib/docs.ts';
+
+export async function getStaticPaths() {
+  const all = await docs();
+  return all.map((d) => ({ params: { slug: d.entry.id === 'readme' ? undefined : d.entry.id }, props: { id: d.entry.id } }));
+}
+const all = await docs();
+const i = all.findIndex((d) => d.entry.id === Astro.props.id);
+const page = all[i];
+const { Content, headings } = await render(page.entry);
+const [prev, next] = [all[i - 1], all[i + 1]];
+const outline = headings.filter((h) => h.depth > 1 && h.depth < 4);
+const summary = page.entry.body?.split('\n\n').find((p) => p && !p.startsWith('#'))?.replace(/[`*[\]]|\(\.[^)]*\)/g, '').slice(0, 160) ?? '';
+---
+<Base title={`${page.title} · Quantika docs`} desc={summary} tab="docs" bodyClass="docs">
+<main class="ide" id="main">
+  <section class="pane files" aria-label="Explorer">
+    <b class="ptitle"><span>1</span> Explorer</b>
+    <div class="pbody">
+      <ul class="tree">
+        <li class="dir">▾ docs/</li>
+        {all.map((d) => <li><a href={d.url} class={d === page ? 'on' : undefined} aria-current={d === page ? 'page' : undefined}>{d.file}</a></li>)}
+        <li class="dir">▾ repo/</li>
+        <li><a href={`${GITHUB}/blob/main/README.md`}>README.md ↗</a></li>
+        <li><a href={`${GITHUB}/blob/main/CONTRIBUTING.md`}>CONTRIBUTING.md ↗</a></li>
+        <li><a href={`${GITHUB}/blob/main/SECURITY.md`}>SECURITY.md ↗</a></li>
+        <li><a href="/changelog/">CHANGELOG.md</a></li>
+      </ul>
+    </div>
+  </section>
+  <section class="pane editor on" aria-label="Page">
+    <b class="ptitle"><span>2</span> {page.file}</b>
+    <div class="pbody">
+      <article class="doc"><Content /></article>
+      <nav class="pager" aria-label="Pages">
+        {prev ? <a href={prev.url}><i>← previous</i>{prev.title}</a> : <span></span>}
+        {next && <a class="next-p" href={next.url}><i>next →</i>{next.title}</a>}
+      </nav>
+      <a class="edit" href={`${GITHUB}/edit/main/docs/${page.file}`}>Edit docs/{page.file} on GitHub ↗</a>
+    </div>
+  </section>
+  <section class="pane outline-pane" aria-label="Outline">
+    <b class="ptitle"><span>3</span> Outline</b>
+    <div class="pbody">
+      <ol class="outline">{outline.length ? outline.map((h) => <li class={`l${h.depth}`}><a href={`#${h.slug}`}>{h.text}</a></li>) : <li class="none">No sections</li>}</ol>
+    </div>
+  </section>
+</main>
+</Base>
+<script>
+  // The outline marks the section in view.
+  const links = new Map([...document.querySelectorAll<HTMLAnchorElement>('.outline a')].map((a) => [decodeURIComponent(a.hash.slice(1)), a]));
+  const seen = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries)
+        if (e.isIntersecting) {
+          links.forEach((a) => a.classList.remove('on'));
+          links.get(e.target.id)?.classList.add('on');
+        }
+    },
+    { rootMargin: '0px 0px -75% 0px' },
+  );
+  for (const h of document.querySelectorAll('.doc h2[id], .doc h3[id]')) seen.observe(h);
+</script>

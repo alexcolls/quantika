@@ -1,0 +1,13 @@
+// quantika.trade: the built site, served as static files by Cloudflare. `npm run deploy`.
+{
+  "name": "quantika",
+  "compatibility_date": "2026-09-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "quantika.trade", "custom_domain": true },
+    { "pattern": "www.quantika.trade", "custom_domain": true }
+  ]
+}

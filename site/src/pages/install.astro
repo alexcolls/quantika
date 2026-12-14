@@ -1,0 +1,61 @@
+---
+import Base from '../layouts/Base.astro';
+import { GITHUB, INSTALL, facts } from '../lib/facts.ts';
+import { icon } from '../lib/icons.ts';
+---
+<Base title="Install · Quantika" desc="One line builds Quantika for your CPU from the latest release. Linux, Rust 1.89 or newer." tab="install">
+<main id="main" class="page">
+<section class="block">
+  <b class="ptitle"><span>01</span>install</b>
+  <h1 class="big">Install<em class="cursor"></em></h1>
+  <p class="lede">One line. Quantika is compiled for the exact CPU it runs on, so the installer builds it from the latest release, <span data-release>v{facts.version}</span>, with Rust if you need it. Run the same line again to update.</p>
+  <div class="code" data-lang="sh · linux"><pre><code><span class="ps">$ </span>{INSTALL}</code></pre></div>
+  <ul class="steps">
+    <li>Checks for <code>git</code>, <code>make</code>, <code>curl</code> and a C compiler (SQLite is built from source)</li>
+    <li>Uses your Rust 1.89+, or offers to install it with rustup, and asks first</li>
+    <li>Clones the latest release tag into <code>~/quantika</code> (<code>QUANTIKA_SRC</code> picks another folder)</li>
+    <li>Runs <code>make install</code>: <code>quantika-cli</code> and <code>quantika</code> into <code>~/.cargo/bin</code>, with a menu entry and its icon</li>
+    <li>Never touches a checkout with changes of your own: it tells you how to update it instead</li>
+  </ul>
+  <p class="note"><a href={`${GITHUB}/blob/main/install.sh`}>Read install.sh first ↗</a>, or pipe it to <code>less</code> before <code>sh</code>: it is under a hundred lines of POSIX shell.</p>
+</section>
+
+<section class="block">
+  <b class="ptitle"><span>02</span>by hand</b>
+  <header class="head"><h2>Or from<br><em>source.</em></h2><p>The same thing, step by step. You need Linux, Rust 1.89 or newer, <code>curl</code> and a C compiler.</p></header>
+  <div class="twocol">
+    <div>
+      <h3>Build and install</h3>
+      <div class="code" data-lang="sh"><pre><code>git clone {GITHUB} ~/quantika
+cd ~/quantika
+make install</code></pre></div>
+    </div>
+    <div>
+      <h3>Update and uninstall</h3>
+      <div class="code" data-lang="sh"><pre><code>cd ~/quantika && git pull && make install
+
+cargo uninstall quantika-cli quantika
+rm ~/.local/share/applications/quantika.desktop</code></pre></div>
+      <p>Your data stays in <code>~/.local/share/quantika</code> until you remove it.</p>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <b class="ptitle"><span>03</span>after</b>
+  <header class="head"><h2>Then<br><em>what?</em></h2></header>
+  <ol class="next">
+    <li data-reveal><b>Bring in history.</b> <code>quantika-cli fetch SPY QQQ binance:BTCUSDT</code> stores daily bars; <code>--interval 1m</code> to <code>1wk</code> for others. <code>quantika-cli ls</code> lists what you have.</li>
+    <li data-reveal><b>Run a backtest.</b> <code>quantika-cli backtest sma_cross --symbols SPY,QQQ fast=20 slow=100</code> prints fifteen metrics and keeps the run, its equity curve and fills.</li>
+    <li data-reveal><b>Open the app.</b> <code>quantika-cli ~/quantika</code> in your terminal, or <code>quantika ~/quantika</code> for a window of its own (it runs in WezTerm). Explorer, Terminal with Claude Code, and Monitor. <kbd>F1</kbd> lists every command.</li>
+    <li data-reveal><b>Write a strategy.</b> A Rust type in <code>crates/strategies</code>, registered by name: <a href="/docs/strategies/">Strategies</a>. Ask Claude Code in the Terminal pane to write one.</li>
+    <li data-reveal><b>Go live, carefully.</b> Testnet by default, <code>--paper</code> to simulate fills on live ticks, <code>--mainnet</code> when you mean it: <a href="/docs/live/">Live trading</a>.</li>
+  </ol>
+  <ul class="trust" style="justify-content:flex-start">
+    <li><Fragment set:html={icon('linux')} />Linux</li>
+    <li><Fragment set:html={icon('cpu')} />built with target-cpu=native</li>
+    <li><Fragment set:html={icon('scale')} />Apache-2.0</li>
+  </ul>
+</section>
+</main>
+</Base>
