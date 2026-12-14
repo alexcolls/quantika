@@ -1,7 +1,7 @@
 //! Buy and hold: an equal share of equity in each traded instrument, bought on its first bar.
 
 use quantika_core::{Bar, InstrumentId};
-use quantika_engine::{Ctx, Strategy, backtest, live};
+use quantika_engine::{Ctx, Strategy, backtest, live, replay};
 
 use crate::Entry;
 
@@ -11,6 +11,7 @@ pub const ENTRY: Entry = Entry {
     params: &[],
     backtest: |setup, _| backtest(BuyHold { bought: Vec::new() }, setup),
     live: |setup, _, feed| live(BuyHold { bought: Vec::new() }, setup, feed),
+    replay: |setup, _, from, ticks| replay(BuyHold { bought: Vec::new() }, setup, from, ticks),
 };
 
 pub struct BuyHold {

@@ -106,6 +106,31 @@ pub fn path(home: &Path, venue: &str, symbol: &str, ts: Ts) -> PathBuf {
     dir(home, venue, symbol).join(format!("{}.bin", fmt_date(ts)))
 }
 
+/// The files of `symbol`'s recorded days at `venue`, oldest first.
+pub fn days(home: &Path, venue: &str, symbol: &str) -> io::Result<Vec<PathBuf>> {
+    let mut days: Vec<PathBuf> = match fs::read_dir(dir(home, venue, symbol)) {
+        Ok(entries) => (entries.filter_map(|entry| Some(entry.ok()?.path())))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "bin"))
+            .collect(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err),
+    };
+    days.sort(); // YYYY-MM-DD sorts by date.
+    Ok(days)
+}
+
+/// `ticks` as the events of instrument `id` they were, each at the time it reached us: a
+/// replay runs on our clock, as the live engine did.
+pub fn events(ticks: &[Tick], id: InstrumentId) -> impl Iterator<Item = Event> + '_ {
+    (ticks.iter()).filter_map(move |tick| {
+        Tick {
+            ts: tick.received,
+            ..*tick
+        }
+        .event(id)
+    })
+}
+
 fn header() -> [u8; HEADER as usize] {
     let mut header = [0; HEADER as usize];
     header[..8].copy_from_slice(MAGIC);

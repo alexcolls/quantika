@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
 use quantika_core::{AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Ts};
 use quantika_data::binance::{self, Market};
+use quantika_data::ticks::{self, Ticks};
 use quantika_data::{Catalog, History, NewRun, Series, yahoo};
 use quantika_engine::{Config, Ctx, Fees, Limits, Live, Replay, Report, Setup, Venue, stats};
 use quantika_exec::binance::{Binance, Keys};
@@ -109,7 +110,9 @@ pub struct Spec {
 pub const BACKTEST_USAGE: &str =
     "backtest NAME --symbols A,B [--interval 1d] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
          [--cash 100000] [--base CCY] [--fee-bps 0] [--fee-unit 0] [--fee-min 0]
-         [--slippage TICKS] [--leverage 1] [--short] [--fractional] [param=value…]";
+         [--slippage TICKS] [--leverage 1] [--short] [--fractional] [param=value…]
+         [--ticks [--latency-ms 0]]  replays recorded ticks, filling orders on them, over the
+                                     days recorded unless --from and --to say otherwise";
 
 pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
     let mut words = words.iter();
@@ -162,6 +165,10 @@ pub fn parse_spec(words: &[String]) -> Result<Spec, String> {
             "--leverage" => limits.max_leverage = number(value()?)?,
             "--short" => limits.allow_short = true,
             "--fractional" => spec.config.fractional = true,
+            "--ticks" => drop(spec.config.tick_latency.get_or_insert(0)),
+            "--latency-ms" => {
+                spec.config.tick_latency = Some((number(value()?)? * 1e6) as Ts);
+            }
             param => {
                 let (name, value) = param.split_once('=').ok_or_else(|| {
                     format!("{param}? options start with -- and parameters are name=value")
@@ -276,14 +283,53 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
         found.push(pair);
     }
 
+    // A replay of ticks spans the days recorded, unless told otherwise, and the bars before it
+    // warm the strategy up.
+    let ticked = spec.config.tick_latency.is_some();
+    let mut recorded = Vec::new();
+    if ticked {
+        for (i, (_, instrument)) in found.iter().enumerate().take(traded) {
+            let home = catalog.home();
+            for day in ticks::days(home, &instrument.venue, &instrument.symbol).map_err(text)? {
+                recorded.push((InstrumentId(i as u32), Ticks::open(&day).map_err(text)?));
+            }
+        }
+    }
+    let span = (recorded.iter())
+        .filter_map(|(_, day)| Some((day.ticks().first()?.received, day.ticks().last()?.received)))
+        .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
+    let (from, to) = match (ticked, span) {
+        (false, _) => (spec.from.unwrap_or(Ts::MIN), spec.to.unwrap_or(Ts::MAX)),
+        (true, Some((first, last))) => (spec.from.unwrap_or(first), spec.to.unwrap_or(last + 1)),
+        (true, None) => {
+            let symbols = spec.symbols.join(", ");
+            return Err(format!(
+                "no recorded ticks of {symbols}: live runs record them"
+            ));
+        }
+    };
+    if ticked {
+        // The bars that closed while the ticks were recorded, as live runs don't keep theirs.
+        for (id, instrument) in found.iter().take(traded) {
+            let last = catalog
+                .series_of(*id, interval)
+                .map_err(text)?
+                .map(|s| s.last);
+            if last.is_none_or(|last| last + 2 * interval.nanos() <= to) {
+                notes.push(fetch(catalog, &label(instrument), interval, None)?);
+            }
+        }
+    }
     let maps: Vec<Series> = (found.iter())
         .map(|(id, _)| catalog.open_series(*id, interval).map_err(text))
         .collect::<Result<_, _>>()?;
-    let (from, to) = (spec.from.unwrap_or(Ts::MIN), spec.to.unwrap_or(Ts::MAX));
     let series: Vec<&[Bar]> = (maps.iter())
         .map(|map| {
             let bars = map.bars();
-            let start = bars.partition_point(|bar| bar.ts < from);
+            let start = match ticked {
+                true => 0,
+                false => bars.partition_point(|bar| bar.ts < from),
+            };
             let end = bars.partition_point(|bar| bar.ts < to);
             &bars[start..end.max(start)]
         })
@@ -303,10 +349,28 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
         config: spec.config,
     };
     let started = Instant::now();
-    let report = entry.backtest(&setup, &spec.params)?;
+    let report = match ticked {
+        false => entry.backtest(&setup, &spec.params)?,
+        true => {
+            let streams = (recorded.iter())
+                .map(|(id, day)| {
+                    let ticks = day.ticks();
+                    let start = ticks.partition_point(|tick| tick.received < from);
+                    let end = ticks.partition_point(|tick| tick.received < to);
+                    let events = ticks::events(&ticks[start..end.max(start)], *id);
+                    Box::new(events) as Box<dyn Iterator<Item = Event>>
+                })
+                .collect();
+            entry.replay(&setup, &spec.params, from, streams)?
+        }
+    };
     let elapsed = started.elapsed();
-    let id = keep(catalog, entry.name, &words.join(" "), &report, &setup)?
-        .ok_or("no bars in that range")?;
+    let name = match ticked {
+        true => format!("{} ticks", entry.name),
+        false => entry.name.to_owned(),
+    };
+    let id =
+        keep(catalog, &name, &words.join(" "), &report, &setup)?.ok_or("no bars in that range")?;
     Ok(Ran {
         id,
         report,
