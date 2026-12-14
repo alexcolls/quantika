@@ -1,0 +1,153 @@
+# The test gate, and the release behind it.
+#
+#   feature/* → main            the usual path: a pull request, merged
+#   feature/* → dev → stg → main  also works: dev and stg cut prereleases (see .releaserc.json)
+#
+# Each lane is its own job so a red check says which lane broke; they run side by side, so the
+# split costs no wall-clock time. Every job runs a `make` target, so `make check` on a laptop is
+# the same gate.
+#
+#   pull request   lint, unit, e2e, msrv, audit
+#   push           all of those, plus build and coverage, then release.yml cuts the version
+name: ci
+
+on:
+  pull_request:
+    # ready_for_review is not a default type: without it a draft turned ready runs nothing.
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main, stg, dev]
+  push:
+    branches: [main, stg, dev]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A pull request's run may be superseded; a push may be mid-release, so it finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # .cargo/config.toml builds for the machine it runs on (target-cpu=native). Runners differ in
+  # CPU, and a cache built on one would crash on another with an illegal instruction: CI builds
+  # for any x86-64. An empty RUSTFLAGS replaces the config's flags.
+  RUSTFLAGS: ""
+
+jobs:
+  lint:
+    name: lint
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: make fmt-check
+      - run: make lint
+      - run: make doc
+
+  # Beside the code: hermetic, no network, no terminal.
+  unit:
+    name: unit
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make test-unit
+
+  # The real quantika-cli against a QUANTIKA_HOME of its own, seeded without the network.
+  e2e:
+    name: e2e
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make test-e2e
+
+  # Keeps Cargo.toml's rust-version true: the code and the lockfile build with it.
+  msrv:
+    name: msrv
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  # RustSec advisories against Cargo.lock. Needs the network, so it is not part of `make check`.
+  audit:
+    name: audit
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: make audit
+
+  # The release profile (fat LTO, one codegen unit) is slow to build: only on the push that lands.
+  build:
+    name: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make build
+
+  # Reported, not gated: the per-crate numbers go to the run's summary.
+  coverage:
+    name: coverage
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          {
+            echo '### Coverage'
+            echo '```'
+            make --silent coverage
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Only a commit every lane passed is released, and from this same run's copy of release.yml.
+  release:
+    name: release
+    needs: [lint, unit, e2e, msrv, audit, build]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/release.yml
+    with:
+      branch: ${{ github.ref_name }}
+      sha: ${{ github.sha }}

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Refuses a push straight to main: every change arrives as a pull request, so CI has run on it
+# before it is released. Nothing on GitHub enforces this yet, so this is a guardrail for whoever
+# installed it (`make hooks`), and `git push --no-verify` walks past it.
+#
+# git passes one line per ref being pushed on stdin: <local ref> <local sha> <remote ref> <remote sha>
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  [ "$remote_ref" = refs/heads/main ] || continue
+  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+  cat >&2 <<MSG
+refusing to push straight to main.
+
+  git switch -c feat/your-change      # you are on '$branch'
+  git push -u origin feat/your-change
+  gh pr create
+
+See CONTRIBUTING.md#branches. 'git push --no-verify' bypasses this.
+MSG
+  exit 1
+done
+exit 0
