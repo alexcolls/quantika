@@ -89,6 +89,14 @@ fn help_names_every_command() {
 }
 
 #[test]
+fn version_prints_the_package_version() {
+    let expected = format!("quantika-cli {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        assert_eq!(stdout(&cli(&home("version"), &[flag])), expected, "{flag}");
+    }
+}
+
+#[test]
 fn the_app_wants_a_terminal() {
     let err = stderr(&cli(&home("tui"), &[]));
     assert!(err.contains("the app needs a terminal"), "{err}");
