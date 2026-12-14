@@ -4,6 +4,16 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.5.1](https://github.com/alexcolls/quantika/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+### Code Refactoring
+
+* **cli:** draw the terminal pane with vt100 0.18 itself ([c5ffeb8](https://github.com/alexcolls/quantika/commit/c5ffeb8e3a458ff866ba92e46f21f40da94b8e59))
+
+### Build System
+
+* **deps:** bump vt100 from 0.16.2 to 0.18.1 ([7237629](https://github.com/alexcolls/quantika/commit/7237629d40eabbc295cce19e480484c1563dd245))
+
 ## [0.5.0](https://github.com/alexcolls/quantika/compare/v0.4.1...v0.5.0) (2026-12-14)
 
 ### Features
