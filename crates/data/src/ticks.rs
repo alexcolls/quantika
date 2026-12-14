@@ -185,7 +185,7 @@ fn open_for_append(path: &Path) -> io::Result<File> {
 type Open = (Ts, BufWriter<File>);
 
 /// Records a feed's quotes and trades, on the feed's thread, so the engine's never waits on
-/// the disk. Writes are buffered and reach the file within [`FLUSH_EVERY`]; a crash loses
+/// the disk. Writes are buffered and reach the file within `FLUSH_EVERY`; a crash loses
 /// those still in memory. The first error stops the recording, with a note, and never the feed.
 ///
 /// ponytail: Binance's BTCUSDT book ticker alone is about 175 ticks a second, near 1 GB a day,
