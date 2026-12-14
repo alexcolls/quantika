@@ -1,0 +1,52 @@
+# Conventional Commits, which semantic-release derives every version and changelog line from: a
+# subject it cannot parse is work that never reaches a release. Pull requests here are merged
+# with a merge commit, so each commit lands on main as it is and each one is checked; the title
+# too, as it becomes the commit when a pull request is squashed instead.
+#
+# Its own workflow so that editing the title re-runs only this. The pattern is the same as
+# .githooks/commit-msg's, which catches it before it leaves the laptop.
+name: conventional
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main, stg, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    name: conventional
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Title and commits are Conventional Commits
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # In a variable: an inline regex in [[ =~ ]] loses its backslashes to quote removal.
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+$'
+          failed=0
+          check() {
+            if [[ "$2" =~ $pattern ]]; then
+              echo "ok    $1: $2"
+            else
+              echo "::error::$1 is not a Conventional Commit: $2"
+              failed=1
+            fi
+          }
+          check title "$TITLE"
+          while IFS= read -r line; do
+            check "${line%% *}" "${line#* }"
+          done < <(git log --no-merges --format='%h %s' "$BASE..$HEAD")
+          if [ "$failed" = 1 ]; then
+            echo 'Expected <type>(<optional scope>): <description>; see CONTRIBUTING.md#commits'
+            exit 1
+          fi
