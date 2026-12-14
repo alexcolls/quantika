@@ -17,7 +17,8 @@ backtest, with its equity curve and fills.
 | `--paper` | The simulator, which fills them on the live quotes and trades, as a replay of the run will | Binance's production feed | None |
 | `--mainnet` | Binance, with real money | Binance's production feed | Mainnet keys |
 
-The TUI asks you to type `yes` before it starts a `--mainnet` run.
+A testnet or mainnet run starts from what the Binance account holds; `--cash` sets only a
+`--paper` run's starting cash. The TUI asks you to type `yes` before it starts a `--mainnet` run.
 
 ## Keys
 
@@ -46,12 +47,27 @@ scope a mainnet key.
    `--interval` (one minute by default).
 2. **Warm-up.** The strategy runs over that history with its orders refused, so its indicators are
    ready.
-3. **Live.** The engine takes events from Binance's feed — best bids and offers, trades, and bars as
+3. **Account.** Outside paper runs, the run reads the account before its first live bar and takes
+   it as its own. On spot, the quote currency's balance is the cash and the symbols' assets are the
+   positions (BTC for BTCUSDT). On USDⓈ-M, it takes the wallet balance and each position at
+   Binance's entry price, so equity is the wallet plus unrealized PnL. If the read fails, or a
+   symbol is held in hedge mode, the run doesn't start and says why.
+4. **Live.** The engine takes events from Binance's feed — best bids and offers, trades, and bars as
    they close — and, outside paper runs, from the account's user data stream: fills, and orders
    cancelled or refused. Every quote and trade is recorded to `$QUANTIKA_HOME/ticks/`
    ([Data](./data.md#tick-files)). One WebSocket connection, logged on once with the Ed25519 key,
    places and cancels orders without signing each one.
-4. **Stop.** Ctrl+C or SIGTERM stops the run. Orders still open at Binance are reported, not
+5. **Missed bars.** Whenever the bar stream connects, it first fetches from REST the bars that
+   closed since each symbol's last one, from the testnet's REST for a testnet run. That covers both
+   the gap between the history and the feed's start and the bars missed while reconnecting. A bar
+   that a newer one has already replaced updates the strategy's view, but its orders are refused,
+   as in warm-up, so a long gap doesn't place orders at today's prices on old signals.
+6. **Reconnects.** After the connection to Binance comes back, the run reads the account again and
+   asks after each of its orders that may still be open; those that closed meanwhile close in the
+   engine too. Order updates are held back while the account is read, then let through minus the
+   fills the account already includes, so none is lost or counted twice. If that read fails, the
+   log says so and the held updates go through as they are.
+7. **Stop.** Ctrl+C or SIGTERM stops the run. Orders still open at Binance are reported, not
    cancelled.
 
 A run trades on one market: its symbols are all spot or all USDⓈ-M, and priced in one currency.
@@ -104,11 +120,10 @@ A client may send one line: `stop`. The types are `Run`, `Update` and `Snapshot`
 
 ## What it does not do yet
 
-- A run starts flat, with `--cash`, whatever the account holds, and follows only its own orders.
-  Reading the account's balances, positions and open orders on start and on reconnect comes with
-  account reconciliation.
+- A run treats everything the account holds in its symbols as its own: a strategy going flat sells
+  coins that were there before it started. Give each strategy its own sub-account.
 - Live bars are not stored (a tick replay fetches them), and nothing deletes old tick files.
 - In a replay, bars arrive exactly at their close; in a live run they arrive 100–200 ms later.
-- Bars that close while the feed reconnects are missed, and an order update lost while the user
-  data stream reconnects is not recovered.
+- An order partly filled while the connection was down keeps its old remaining quantity in the
+  engine until it closes. That only matters to strategies that leave orders resting on the book.
 - Binance is the only venue. Hyperliquid, Alpaca, Oanda and IBKR are planned, in that order.

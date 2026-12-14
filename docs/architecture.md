@@ -38,15 +38,17 @@ Everything a strategy sees is an `Event`, handled one at a time by `Engine::on_e
 | `Trade` | The live feed, or recorded ticks | Marks the position at its price, fills simulated limits it reaches when fills are on ticks, calls `on_trade` |
 | `Fill` | The live venue | Applies it to the portfolio, calls `on_fill` |
 | `Closed` | The live venue | Forgets the order: filled, cancelled or refused |
+| `Account` | The live venue, as a run starts and after it reconnects | Takes the account as the run's: its cash, its positions, and its orders that closed meanwhile |
 
 A **backtest** feeds the engine from `Replay`, a k-way merge of every instrument's stored bars by
 close time, and by instrument at the same time, so a replay is the same on every run.
 
 A **live run** first warms the strategy up on stored history through the same `Replay`, with its
-orders refused (`Reject::WarmingUp`), so its indicators are ready; then it feeds the engine from
-a channel that the live feed and the venue write to. With no venue — a paper run — the simulator
-fills orders on the live quotes and trades, as a tick replay does, so a paper run and the replay
-of its ticks fill alike.
+orders refused (`Reject::WarmingUp`), so its indicators are ready; then it feeds the engine from a
+channel that the live feed and the venue write to. A live bar that a newer one has already replaced,
+as when the feed catches up after a reconnect, is seen but not traded on. With no venue — a paper
+run — the simulator fills orders on the live quotes and trades, as a tick replay does, so a paper
+run and the replay of its ticks fill alike.
 
 A **tick replay** (`backtest --ticks`) replays what live runs recorded. It warms the strategy up
 on the bars that closed before the first tick, then feeds it the rest of the bars and the recorded
@@ -122,7 +124,7 @@ are small next to the market's volume; cap fills at a share of volume before it 
 | `Short` | It would take the position below zero and shorting is off (`--short` turns it on) |
 | `Leverage` | It would take gross exposure past `--leverage` × equity (1 by default: a cash account) |
 | `OrderValue` | It is worth more than the most one order may be |
-| `WarmingUp` | The strategy is warming up before a live run |
+| `WarmingUp` | The strategy is warming up before a live run, or on a live bar a newer one has replaced |
 
 Orders that lower exposure always pass, so a position can be cut after prices moved.
 

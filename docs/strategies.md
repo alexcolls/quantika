@@ -80,7 +80,8 @@ Everything goes through `Ctx`:
 `submit` and `target_weight` return a `Reject` when the risk checks turn an order down
 ([Architecture](./architecture.md#risk)); a strategy that must get its order in tries again on the
 next bar, as `sma_cross` does. While a live run warms up on history, every order is refused with
-`Reject::WarmingUp`, so state built in `on_bar` is ready when trading starts.
+`Reject::WarmingUp`, so state built in `on_bar` is ready when trading starts. So is every order on
+a live bar that a newer one has replaced, as when the feed catches up after a reconnect.
 
 Each entry runs its own `Engine<ThatStrategy>`: the strategy is a concrete type, and nothing is
 dynamically dispatched per event.
