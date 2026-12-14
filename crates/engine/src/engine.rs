@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use quantika_core::num::SCALE;
+use quantika_core::time::now;
 use quantika_core::{
     Bar, Event, Fill, Instrument, InstrumentId, Interval, Money, Order, OrderId, OrderKind, Price,
     Qty, Quote, Side, Trade, Ts,
@@ -584,7 +585,10 @@ pub struct Live<'w> {
     pub watch: Watch<'w>,
 }
 
-/// Runs `strategy` on live events, once it has warmed up on `setup`'s bars.
+/// Runs `strategy` on live events, once it has warmed up on `setup`'s bars. A bar that a newer
+/// one has replaced by the time it comes, as when a feed catches up after reconnecting, updates
+/// the strategy's view, but its orders are turned down as while warming up: they would go out
+/// at today's prices on yesterday's news.
 pub fn live<S: Strategy>(strategy: S, setup: &Setup, mut live: Live) -> Result<Report, String> {
     let mut engine = Engine::new(strategy, setup)?;
     engine.warm_up(Replay::new(&setup.series, setup.interval));
@@ -600,7 +604,10 @@ pub fn live<S: Strategy>(strategy: S, setup: &Setup, mut live: Live) -> Result<R
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if let Some(event) = event {
+            let step = setup.interval.nanos();
+            engine.ctx.warming = matches!(event, Event::Bar { ts, .. } if ts + step <= now());
             engine.on_event(event);
+            engine.ctx.warming = false;
         }
         if !(live.watch)(&engine.ctx, event.as_ref()) {
             break;
@@ -851,7 +858,8 @@ mod tests {
     #[test]
     fn live_runs_warm_up_on_history_then_trade_through_their_venue() {
         let history = bars(&[(100.0, 100.0, 100.0, 100.0); 3]);
-        // Live bars, some time after the history's.
+        // Bars dated with the history are long replaced by newer ones; these close in the
+        // future, so none has been.
         const LATER: Ts = 100_000 * DAY;
         let bar = |day: i64, later: Ts| Event::Bar {
             id: InstrumentId(0),
@@ -876,6 +884,7 @@ mod tests {
         for event in [
             Event::Account { ts: LATER },
             bar(2, 0), // The history's last bar again: dropped.
+            bar(3, 0), // Replaced long ago: seen, not traded on.
             bar(4, LATER),
             bar(5, LATER),
             fill(50.0),
@@ -929,15 +938,16 @@ mod tests {
                 (1, warming),
                 (2, warming),
                 (3, warming),
-                (4, Ok(Some(OrderId(1)))), // To 250, half of 50,000, from the 100 held.
-                (5, Ok(None)),             // Already ordered.
-                (6, Ok(None)),             // Filled.
+                (4, warming),              // Stale.
+                (5, Ok(Some(OrderId(1)))), // To 250, half of 50,000, from the 100 held.
+                (6, Ok(None)),             // Already ordered.
+                (7, Ok(None)),             // Filled.
             ]
         );
         let sent = sent.borrow();
         assert_eq!((sent.len(), sent[0].qty), (1, Qty::from_f64(150.0)));
         assert_eq!(report.fills.len(), 2);
-        assert_eq!((report.events, watched), (8, 8));
+        assert_eq!((report.events, watched), (9, 9));
         assert_eq!(report.equity[0].1, 50_000.0, "from the account's start");
         // 25,000 in cash and 250 marked at the last trade, 110.
         assert_eq!(report.equity.last().unwrap().1, 52_500.0);
