@@ -23,9 +23,9 @@ pub trait Strategy {
     fn on_start(&mut self, _ctx: &mut Ctx) {}
     /// Bar `bar` of `id` has closed: `ctx.now()` is its close.
     fn on_bar(&mut self, ctx: &mut Ctx, id: InstrumentId, bar: &Bar);
-    /// A new best bid and offer of `id`. Live only, until ticks are recorded.
+    /// A new best bid and offer of `id`: live, or replayed from recorded ticks.
     fn on_quote(&mut self, _ctx: &mut Ctx, _id: InstrumentId, _quote: &Quote) {}
-    /// A trade on `id`'s market. Live only, until ticks are recorded.
+    /// A trade on `id`'s market: live, or replayed from recorded ticks.
     fn on_trade(&mut self, _ctx: &mut Ctx, _id: InstrumentId, _trade: &Trade) {}
     fn on_fill(&mut self, _ctx: &mut Ctx, _fill: &Fill) {}
 }
@@ -50,6 +50,9 @@ pub struct Config {
     pub limits: Limits,
     /// Whether quantities may be fractions of a lot, as brokers with fractional shares allow.
     pub fractional: bool,
+    /// With `Some`, the simulator fills orders on quotes and trades, from this long after
+    /// they're placed, instead of on the bars after them.
+    pub tick_latency: Option<Ts>,
 }
 
 impl Default for Config {
@@ -61,6 +64,7 @@ impl Default for Config {
             slippage_ticks: 0,
             limits: Limits::default(),
             fractional: false,
+            tick_latency: None,
         }
     }
 }
@@ -373,10 +377,28 @@ impl<'a, S: Strategy> Engine<'a, S> {
             Event::Bar { id, ts, bar } => self.on_bar(id, ts, bar),
             Event::Quote { id, quote } => {
                 self.ctx.quotes[id.index()] = quote;
+                if let Some(latency) = self.tick_fills() {
+                    let start = self.fills.len();
+                    let instrument = &self.ctx.instruments[id.index()];
+                    (self.ctx.venue).on_quote(
+                        instrument,
+                        &quote,
+                        self.ctx.now,
+                        latency,
+                        &mut self.fills,
+                    );
+                    self.settle(start);
+                }
                 self.strategy.on_quote(&mut self.ctx, id, &quote);
             }
             Event::Trade { id, trade } => {
                 self.ctx.portfolio.mark(id, trade.price);
+                if self.tick_fills().is_some() {
+                    let start = self.fills.len();
+                    let instrument = &self.ctx.instruments[id.index()];
+                    (self.ctx.venue).on_trade(instrument, &trade, self.ctx.now, &mut self.fills);
+                    self.settle(start);
+                }
                 self.strategy.on_trade(&mut self.ctx, id, &trade);
             }
             Event::Fill(fill) => {
@@ -409,20 +431,33 @@ impl<'a, S: Strategy> Engine<'a, S> {
         self.ctx.seen[i] += 1;
         debug_assert_eq!(self.ctx.series[i].get(self.ctx.seen[i] - 1), Some(&bar));
 
-        if self.ctx.live.is_none() {
+        if self.ctx.live.is_none() && self.ctx.config.tick_latency.is_none() {
             // Orders placed on earlier bars fill on this one, before the strategy sees it.
             let start = self.fills.len();
             self.ctx
                 .venue
                 .on_bar(&self.ctx.instruments[i], &bar, &mut self.fills);
-            for k in start..self.fills.len() {
-                let fill = self.fills[k];
-                self.ctx.portfolio.apply(&fill);
-                self.strategy.on_fill(&mut self.ctx, &fill);
-            }
+            self.settle(start);
         }
         self.ctx.portfolio.mark(id, bar.close);
         self.strategy.on_bar(&mut self.ctx, id, &bar);
+    }
+
+    /// The latency the simulator fills orders on ticks with, if it does.
+    fn tick_fills(&self) -> Option<Ts> {
+        self.ctx
+            .config
+            .tick_latency
+            .filter(|_| self.ctx.live.is_none())
+    }
+
+    /// Books the simulator's fills from `start` on, and tells the strategy of each.
+    fn settle(&mut self, start: usize) {
+        for k in start..self.fills.len() {
+            let fill = self.fills[k];
+            self.ctx.portfolio.apply(&fill);
+            self.strategy.on_fill(&mut self.ctx, &fill);
+        }
     }
 
     fn sample(&mut self) {
@@ -498,6 +533,10 @@ pub fn live<S: Strategy>(strategy: S, setup: &Setup, mut live: Live) -> Result<R
     let mut engine = Engine::new(strategy, setup)?;
     engine.warm_up(Replay::new(&setup.series, setup.interval));
     engine.ctx.live = live.venue;
+    if engine.ctx.live.is_none() {
+        // Paper runs fill on the live quotes and trades, as a replay of their ticks does.
+        engine.ctx.config.tick_latency.get_or_insert(0);
+    }
     loop {
         let event = match live.events.recv_timeout(Duration::from_millis(250)) {
             Ok(event) => Some(event),
