@@ -487,6 +487,10 @@ pub fn live(
     let symbols = (setup.instruments.iter())
         .map(|i| (i.symbol.clone(), i.id))
         .collect();
+    // The bars after the history's: those that closed since it was fetched come from REST.
+    let next = (setup.series.iter())
+        .map(|bars| bars.last().map_or(from, |bar| bar.ts + interval.nanos()))
+        .collect();
     let testnet = !paper && !mainnet;
     let home = catalog.home().to_owned();
     say(format!(
@@ -495,7 +499,7 @@ pub fn live(
             .join(binance::tick_venue(market, testnet))
             .display()
     ));
-    binance::feed(market, testnet, symbols, interval, events, Some(home));
+    binance::feed(market, testnet, symbols, next, interval, events, Some(home));
     say(format!(
         "{} {mode} on {}, {} bars: warmed up on {warm} bars",
         entry.name,
