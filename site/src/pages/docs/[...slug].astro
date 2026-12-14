@@ -41,7 +41,10 @@ const summary = page.entry.body?.split('\n\n').find((p) => p && !p.startsWith('#
         {prev ? <a href={prev.url}><i>← previous</i>{prev.title}</a> : <span></span>}
         {next && <a class="next-p" href={next.url}><i>next →</i>{next.title}</a>}
       </nav>
-      <a class="edit" href={`${GITHUB}/edit/main/docs/${page.file}`}>Edit docs/{page.file} on GitHub ↗</a>
+      <footer class="colophon">
+        <a class="edit" href={`${GITHUB}/edit/main/docs/${page.file}`}>Edit docs/{page.file} on GitHub ↗</a>
+        <a class="nexow" href="https://nexow.studio" target="_blank" rel="noopener" aria-label="Built by Nexow (opens in a new tab)"><span aria-hidden="true">Built by</span><i aria-hidden="true"></i></a>
+      </footer>
     </div>
   </section>
   <section class="pane outline-pane" aria-label="Outline">
