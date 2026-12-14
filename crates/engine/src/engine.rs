@@ -15,7 +15,7 @@ use quantika_core::{
 
 use crate::portfolio::Portfolio;
 use crate::replay::{Merge, Replay};
-use crate::risk::{Limits, Reject};
+use crate::risk::{Halt, Limits, Reject};
 use crate::sim::{Fees, SimVenue};
 use crate::stats::{self, Activity};
 
@@ -109,6 +109,8 @@ pub struct Report {
     pub equity: Vec<(Ts, f64)>,
     pub fills: Vec<Fill>,
     pub events: u64,
+    /// Why the run stopped trading, if its limits stopped it.
+    pub halted: Option<Halt>,
 }
 
 /// A strategy's view of the world and its way to act on it.
@@ -128,6 +130,8 @@ pub struct Ctx<'a> {
     live: Option<Box<dyn Venue>>,
     /// While true, orders are turned down: the strategy is catching up on history.
     warming: bool,
+    /// Once set, the strategy's orders are turned down for good.
+    halted: Option<Halt>,
     config: Config,
     next_order: u64,
 }
@@ -189,6 +193,7 @@ impl<'a> Ctx<'a> {
             venue: SimVenue::new(n, setup.config.slippage_ticks, setup.config.fees),
             live: None,
             warming: false,
+            halted: None,
             config: setup.config.clone(),
             next_order: 0,
         })
@@ -244,6 +249,16 @@ impl<'a> Ctx<'a> {
         self.portfolio.equity()
     }
 
+    /// The equity orders are sized on and the leverage limit applies to: within the budget.
+    fn trading_equity(&self) -> f64 {
+        self.equity().min(self.config.limits.budget)
+    }
+
+    /// Why the run stopped trading, once its limits have stopped it.
+    pub fn halted(&self) -> Option<Halt> {
+        self.halted
+    }
+
     pub fn open_orders(&self, id: InstrumentId) -> &[Order] {
         self.venue.open(id)
     }
@@ -274,6 +289,9 @@ impl<'a> Ctx<'a> {
     ) -> Result<OrderId, Reject> {
         if self.warming {
             return Err(Reject::WarmingUp);
+        }
+        if self.halted.is_some() {
+            return Err(Reject::Halted);
         }
         let i = inst.index();
         let instrument = &self.instruments[i];
@@ -314,11 +332,16 @@ impl<'a> Ctx<'a> {
                 })
                 .sum();
             let gross = before + added;
-            let equity = self.equity();
+            let equity = self.trading_equity();
             if gross > limits.max_leverage * equity * (1.0 + 1e-9) {
                 return Err(Reject::Leverage { gross, equity });
             }
         }
+        Ok(self.place(inst, side, qty, kind))
+    }
+
+    /// Sends an order on, past the checks.
+    fn place(&mut self, inst: InstrumentId, side: Side, qty: Qty, kind: OrderKind) -> OrderId {
         self.next_order += 1;
         let order = Order {
             id: OrderId(self.next_order),
@@ -329,10 +352,46 @@ impl<'a> Ctx<'a> {
             ts: self.now,
         };
         if let Some(live) = &mut self.live {
-            live.submit(&order, &self.instruments[i]);
+            live.submit(&order, &self.instruments[inst.index()]);
         }
         self.venue.submit(order);
-        Ok(order.id)
+        order.id
+    }
+
+    /// What of `id`'s position an order can close: all of it, or what fills whole lots.
+    fn closable(&self, id: InstrumentId) -> Qty {
+        let qty = self.position(id).abs();
+        match self.config.fractional {
+            true => qty,
+            false => qty.floor_to(self.instruments[id.index()].lot),
+        }
+    }
+
+    /// Cancels `id`'s open orders, and once none is left, closes its position at market.
+    fn close(&mut self, id: InstrumentId) {
+        let open: Vec<OrderId> = self.venue.open(id).iter().map(|order| order.id).collect();
+        for order in open {
+            self.cancel(order);
+        }
+        let qty = self.closable(id);
+        if self.venue.open(id).is_empty() && !qty.is_zero() {
+            let side = if self.position(id).0 > 0 {
+                Side::Sell
+            } else {
+                Side::Buy
+            };
+            self.place(id, side, qty, OrderKind::Market);
+        }
+    }
+
+    /// Whether the run has stopped trading, with nothing left open or to close.
+    fn stopped(&self) -> bool {
+        match self.halted {
+            None => false,
+            Some(Halt::Holdings { .. }) => true,
+            Some(Halt::Drawdown { .. }) => (self.traded.iter())
+                .all(|&id| self.venue.open(id).is_empty() && self.closable(id).is_zero()),
+        }
     }
 
     /// A market order that takes `id`'s position, with what's already ordered, to `weight` of
@@ -346,7 +405,7 @@ impl<'a> Ctx<'a> {
         if self.seen[id.index()] == 0 || unit == 0.0 {
             return Err(Reject::NoPrice);
         }
-        let target = Qty::from_f64(weight * self.equity() / unit);
+        let target = Qty::from_f64(weight * self.trading_equity() / unit);
         let target = match self.config.fractional {
             true => target,
             false => target.floor_to(self.instruments[id.index()].lot),
@@ -373,6 +432,10 @@ pub struct Engine<'a, S> {
     /// Equity points with a position open.
     exposed: u64,
     events: u64,
+    /// The best equity since the run started trading, for its drawdown limit.
+    peak: Option<f64>,
+    /// Whether a live venue has given the account yet.
+    accounted: bool,
 }
 
 impl<'a, S: Strategy> Engine<'a, S> {
@@ -387,6 +450,8 @@ impl<'a, S: Strategy> Engine<'a, S> {
             moment: None,
             exposed: 0,
             events: 0,
+            peak: None,
+            accounted: false,
         })
     }
 
@@ -432,15 +497,64 @@ impl<'a, S: Strategy> Engine<'a, S> {
                 self.ctx.venue.cancel(order);
             }
             Event::Account { .. } => {
-                let Some(account) = self.ctx.live.as_mut().and_then(|venue| venue.account()) else {
-                    return;
-                };
-                self.ctx.portfolio.set_cash(account.cash);
-                for (id, qty, avg) in account.held {
-                    self.ctx.portfolio.hold(id, qty, avg);
+                if let Some(account) = self.ctx.live.as_mut().and_then(|venue| venue.account()) {
+                    self.ctx.portfolio.set_cash(account.cash);
+                    for (id, qty, avg) in account.held {
+                        self.ctx.portfolio.hold(id, qty, avg);
+                    }
+                    for order in account.closed {
+                        self.ctx.venue.cancel(order);
+                    }
                 }
-                for order in account.closed {
-                    self.ctx.venue.cancel(order);
+            }
+        }
+        self.guard(event);
+    }
+
+    /// Holds the run to its limits after `event`: to what it may hold on the first account a
+    /// live venue gives, and to its drawdown limit throughout. Stopped by the latter, it closes
+    /// its positions, and again on each of their bars while any is left, as the venue may have
+    /// turned an order down.
+    ///
+    /// ponytail: a withdrawal while a live run goes counts as a loss. Track deposits and
+    /// withdrawals if accounts are funded while runs trade.
+    fn guard(&mut self, event: Event) {
+        if self.ctx.warming {
+            return;
+        }
+        match (self.ctx.halted, event) {
+            (Some(Halt::Drawdown { .. }), Event::Bar { id, .. })
+                if self.ctx.traded.contains(&id) =>
+            {
+                return self.ctx.close(id);
+            }
+            (Some(_), _) => return,
+            (None, Event::Account { .. }) if !self.accounted => {
+                self.accounted = true;
+                let ctx = &self.ctx;
+                let gross: f64 = (ctx.traded.iter())
+                    .map(|&id| ctx.portfolio.exposure(id, ctx.position(id)))
+                    .sum();
+                let allowed = ctx.config.limits.max_leverage * ctx.trading_equity();
+                if gross > allowed * (1.0 + 1e-9) {
+                    self.ctx.halted = Some(Halt::Holdings { gross, allowed });
+                    return;
+                }
+                self.peak = None; // The account's equity is where it starts.
+            }
+            _ => {}
+        }
+        let max = self.ctx.config.limits.max_drawdown;
+        if max.is_finite() {
+            let equity = self.ctx.equity();
+            let peak = *self
+                .peak
+                .insert(self.peak.map_or(equity, |peak| peak.max(equity)));
+            if peak - equity >= max {
+                self.ctx.halted = Some(Halt::Drawdown { peak, equity });
+                for k in 0..self.ctx.traded.len() {
+                    let id = self.ctx.traded[k];
+                    self.ctx.close(id);
                 }
             }
         }
@@ -534,6 +648,7 @@ impl<'a, S: Strategy> Engine<'a, S> {
             equity: self.equity,
             fills: self.fills,
             events: self.events,
+            halted: self.ctx.halted,
         }
     }
 }
@@ -588,7 +703,8 @@ pub struct Live<'w> {
 /// Runs `strategy` on live events, once it has warmed up on `setup`'s bars. A bar that a newer
 /// one has replaced by the time it comes, as when a feed catches up after reconnecting, updates
 /// the strategy's view, but its orders are turned down as while warming up: they would go out
-/// at today's prices on yesterday's news.
+/// at today's prices on yesterday's news. The run also ends once its limits have stopped it
+/// trading, with nothing left open or to close.
 pub fn live<S: Strategy>(strategy: S, setup: &Setup, mut live: Live) -> Result<Report, String> {
     let mut engine = Engine::new(strategy, setup)?;
     engine.warm_up(Replay::new(&setup.series, setup.interval));
@@ -609,7 +725,7 @@ pub fn live<S: Strategy>(strategy: S, setup: &Setup, mut live: Live) -> Result<R
             engine.on_event(event);
             engine.ctx.warming = false;
         }
-        if !(live.watch)(&engine.ctx, event.as_ref()) {
+        if !(live.watch)(&engine.ctx, event.as_ref()) || engine.ctx.stopped() {
             break;
         }
     }
@@ -817,6 +933,106 @@ mod tests {
     }
 
     #[test]
+    fn a_budget_sizes_orders_and_caps_what_is_held() {
+        let series = bars(&[(100.0, 100.0, 100.0, 100.0); 2]);
+        let mut tried = Vec::new();
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
+            if ctx.bars(id).len() == 1 {
+                tried.push(ctx.target_weight(id, 1.0));
+                let one = ctx.submit(id, Side::Buy, Qty::from_f64(1.0), OrderKind::Market);
+                tried.push(one.map(Some));
+            }
+        });
+        let config = Config {
+            limits: Limits {
+                budget: 10_000.0,
+                ..Limits::default()
+            },
+            ..Config::default()
+        };
+        let report = backtest(script, &setup(vec![&series], config)).unwrap();
+        let leverage = Reject::Leverage {
+            gross: 10_100.0,
+            equity: 10_000.0,
+        };
+        assert_eq!(tried, [Ok(Some(OrderId(1))), Err(leverage)]);
+        assert_eq!(
+            report.fills[0].qty.to_f64(),
+            100.0,
+            "10,000 of the 100,000, at 100"
+        );
+    }
+
+    #[test]
+    fn a_drawdown_stops_the_run_and_closes_its_positions() {
+        let series = bars(&[
+            (100.0, 100.0, 100.0, 100.0),
+            (100.0, 100.0, 100.0, 100.0),
+            (95.0, 95.0, 94.0, 94.0),
+            (90.0, 90.0, 89.0, 89.0), // 1,100 below the best: stopped, and closed at the next open.
+            (92.0, 93.0, 92.0, 93.0),
+        ]);
+        let mut limits = Limits {
+            budget: 10_000.0,
+            max_drawdown: 1_000.0,
+            ..Limits::default()
+        };
+        let mut tried = Vec::new();
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| match ctx.bars(id).len() {
+            1 => {
+                tried.push(ctx.target_weight(id, 1.0).map(|_| ()));
+                tried.push(
+                    ctx.submit(id, Side::Buy, Qty::from_f64(1.0), OrderKind::Market)
+                        .map(|_| ()),
+                );
+            }
+            5 => tried.push(ctx.target_weight(id, 1.0).map(|_| ())),
+            _ => {}
+        });
+        let config = Config {
+            limits,
+            ..Config::default()
+        };
+        let report = backtest(script, &setup(vec![&series], config)).unwrap();
+        let leverage = Reject::Leverage {
+            gross: 10_100.0,
+            equity: 10_000.0,
+        };
+        assert_eq!(tried, [Ok(()), Err(leverage), Err(Reject::Halted)]);
+        let fills: Vec<_> = (report.fills.iter())
+            .map(|fill| (fill.side, fill.qty.to_f64(), fill.price.to_f64()))
+            .collect();
+        assert_eq!(
+            fills,
+            [(Side::Buy, 100.0, 100.0), (Side::Sell, 100.0, 92.0)]
+        );
+        assert_eq!(
+            report.halted,
+            Some(Halt::Drawdown {
+                peak: 100_000.0,
+                equity: 98_900.0
+            })
+        );
+        assert_eq!(report.equity.last().unwrap().1, 99_200.0, "flat since");
+
+        // Without the limits, the same run is never stopped.
+        limits = Limits::default();
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
+            let _ = ctx.target_weight(id, 0.1);
+        });
+        let config = Config {
+            limits,
+            ..Config::default()
+        };
+        assert_eq!(
+            backtest(script, &setup(vec![&series], config))
+                .unwrap()
+                .halted,
+            None
+        );
+    }
+
+    #[test]
     fn fractional_buy_and_hold_is_exact() {
         let series = bars(&[
             (50.0, 51.0, 49.0, 50.5),
@@ -951,6 +1167,139 @@ mod tests {
         assert_eq!(report.equity[0].1, 50_000.0, "from the account's start");
         // 25,000 in cash and 250 marked at the last trade, 110.
         assert_eq!(report.equity.last().unwrap().1, 52_500.0);
+    }
+
+    #[test]
+    fn a_live_run_refuses_an_account_holding_past_its_budget() {
+        let history = bars(&[(100.0, 100.0, 100.0, 100.0)]);
+        let (tx, events) = std::sync::mpsc::channel();
+        let later = Event::Trade {
+            id: InstrumentId(0),
+            trade: Trade {
+                ts: 100_000 * DAY,
+                price: Price::from_f64(100.0),
+                qty: Qty::from_f64(1.0),
+            },
+        };
+        for event in [Event::Account { ts: 1 }, later] {
+            tx.send(event).unwrap();
+        }
+        // 100 at 100 is 10,000 of the 11,000 the account has: past a budget of 5,000.
+        let account = Account {
+            cash: Money::from_f64(1_000.0),
+            held: vec![(InstrumentId(0), Qty::from_f64(100.0), None)],
+            closed: Vec::new(),
+        };
+        let sent = std::rc::Rc::default();
+        let config = Config {
+            limits: Limits {
+                budget: 5_000.0,
+                ..Limits::default()
+            },
+            ..Config::default()
+        };
+        let report = live(
+            Script(|ctx: &mut Ctx, id, _: &Bar| {
+                let _ = ctx.target_weight(id, 0.0);
+            }),
+            &setup(vec![&history], config),
+            Live {
+                events,
+                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), Some(account)))),
+                watch: Box::new(|_, _| true),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            report.halted,
+            Some(Halt::Holdings {
+                gross: 10_000.0,
+                allowed: 5_000.0
+            })
+        );
+        assert_eq!(report.events, 1, "ended on the account, before the trade");
+        assert!(sent.borrow().is_empty(), "nothing sold");
+    }
+
+    #[test]
+    fn a_live_run_stopped_by_its_drawdown_ends_once_closed() {
+        let history = bars(&[(100.0, 100.0, 100.0, 100.0)]);
+        const LATER: Ts = 100_000 * DAY;
+        let fill = |order: u64, side: Side| {
+            Event::Fill(Fill {
+                order: OrderId(order),
+                inst: InstrumentId(0),
+                ts: LATER + 2 * DAY,
+                side,
+                price: Price::from_f64(if side == Side::Buy { 100.0 } else { 97.0 }),
+                qty: Qty::from_f64(500.0),
+                fee: Money::ZERO,
+            })
+        };
+        let trade = Event::Trade {
+            id: InstrumentId(0),
+            trade: Trade {
+                ts: LATER + 2 * DAY,
+                price: Price::from_f64(97.0),
+                qty: Qty::from_f64(1.0),
+            },
+        };
+        let bar = |day: i64| Event::Bar {
+            id: InstrumentId(0),
+            ts: LATER + (day + 1) * DAY,
+            bar: Bar {
+                ts: LATER + day * DAY,
+                ..history[0]
+            },
+        };
+        let (tx, events) = std::sync::mpsc::channel();
+        let after = [
+            Event::Account { ts: LATER },
+            bar(0),
+            fill(1, Side::Buy),
+            trade, // 500 at 97 less 500 at 100: 1,500 down, so it sells them.
+            fill(2, Side::Sell),
+            bar(1), // After it ended.
+        ];
+        for event in after {
+            tx.send(event).unwrap();
+        }
+        let account = Account {
+            cash: Money::from_f64(100_000.0),
+            ..Account::default()
+        };
+        let sent = std::rc::Rc::default();
+        let config = Config {
+            limits: Limits {
+                max_drawdown: 1_000.0,
+                ..Limits::default()
+            },
+            ..Config::default()
+        };
+        let report = live(
+            Script(|ctx: &mut Ctx, id, _: &Bar| {
+                let _ = ctx.target_weight(id, 0.5);
+            }),
+            &setup(vec![&history], config),
+            Live {
+                events,
+                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), Some(account)))),
+                watch: Box::new(|_, _| true),
+            },
+        )
+        .unwrap();
+        let sent: Vec<_> = (sent.borrow().iter())
+            .map(|order| (order.side, order.qty.to_f64()))
+            .collect();
+        assert_eq!(sent, [(Side::Buy, 500.0), (Side::Sell, 500.0)]);
+        assert_eq!(
+            report.halted,
+            Some(Halt::Drawdown {
+                peak: 100_000.0,
+                equity: 98_500.0
+            })
+        );
+        assert_eq!(report.events, 5, "the last bar came after it ended");
     }
 
     #[test]
