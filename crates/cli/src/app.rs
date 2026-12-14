@@ -1397,6 +1397,11 @@ impl App {
         }
         let spec = self.monitor.live_spec.clone();
         let words: Vec<String> = spec.split_whitespace().map(str::to_owned).collect();
+        // Said now, rather than in its log once it has started: before any question.
+        if let Err(why) = commands::live_spec(&words) {
+            self.message = Some(why);
+            return;
+        }
         if !confirmed && words.iter().any(|word| word == "--mainnet") {
             let title = "--mainnet trades real money. Type yes to start";
             self.modal = Some(Modal::input(title, "", Then::Mainnet));
