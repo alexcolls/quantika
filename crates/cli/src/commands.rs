@@ -7,23 +7,30 @@ use std::time::{Duration, Instant};
 use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
 use quantika_core::{AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Ts};
 use quantika_data::binance::{self, Market};
+use quantika_data::hyperliquid;
 use quantika_data::ticks::{self, Ticks};
 use quantika_data::{Catalog, History, NewRun, Series, yahoo};
 use quantika_engine::{Config, Ctx, Fees, Limits, Live, Replay, Report, Setup, Venue, stats};
 use quantika_exec::binance::{Binance, Keys};
+use quantika_exec::hyperliquid::Hyperliquid;
 
 fn text<E: ToString>(err: E) -> String {
     err.to_string()
 }
 
 /// The venue and the symbol `text` names: `binance:BTCUSDT`, `binance-usdm:BTCUSDT` for
-/// Binance's futures, or plain `SPY` for Yahoo.
+/// Binance's futures, `hyperliquid:BTC` for Hyperliquid's, or plain `SPY` for Yahoo.
 pub fn split_symbol(text: &str) -> Result<(&str, &str), String> {
     match text.split_once(':') {
         None => Ok((yahoo::VENUE, text)),
-        Some((venue, symbol)) if Market::from_venue(venue).is_some() => Ok((venue, symbol)),
+        Some((venue, symbol))
+            if Market::from_venue(venue).is_some() || venue == hyperliquid::VENUE =>
+        {
+            Ok((venue, symbol))
+        }
         Some((venue, _)) => {
-            let venues: Vec<_> = Market::ALL.iter().map(|m| m.venue()).collect();
+            let mut venues: Vec<_> = Market::ALL.iter().map(|m| m.venue()).collect();
+            venues.push(hyperliquid::VENUE);
             Err(format!(
                 "no venue {venue}: there are {} and Yahoo's, unprefixed",
                 venues.join(", ")
@@ -40,19 +47,22 @@ pub fn label(instrument: &Instrument) -> String {
     }
 }
 
-/// `given`'s `interval` bars that opened in `from..to`, from Yahoo or Binance by its venue.
+/// `given`'s `interval` bars that opened in `from..to`, from Yahoo, Binance or Hyperliquid by
+/// its venue.
 pub fn history(given: &str, interval: Interval, from: Ts, to: Ts) -> Result<History, String> {
     let (venue, symbol) = split_symbol(given)?;
     match Market::from_venue(venue) {
         Some(market) => binance::history(market, symbol, interval, from, to),
+        None if venue == hyperliquid::VENUE => hyperliquid::history(symbol, interval, from, to),
         None => yahoo::history(symbol, interval, from, to),
     }
 }
 
-/// Brings `given`'s `interval` bars into the catalog, from Yahoo or Binance. Yahoo's daily and
-/// weekly series are fetched whole, from `from` or the start, and replace what was there, as a
-/// dividend adjusts all the bars before it. Other series are added to from where they end, or
-/// from `from`: Binance's intraday ones from 30 days back the first time. Returns what it did.
+/// Brings `given`'s `interval` bars into the catalog, from Yahoo, Binance or Hyperliquid. Yahoo's
+/// daily and weekly series are fetched whole, from `from` or the start, and replace what was
+/// there, as a dividend adjusts all the bars before it. Other series are added to from where they
+/// end, or from `from`: the venues' intraday ones from 30 days back the first time. Returns what
+/// it did.
 pub fn fetch(
     catalog: &Catalog,
     given: &str,
@@ -60,8 +70,8 @@ pub fn fetch(
     from: Option<Ts>,
 ) -> Result<String, String> {
     let (venue, symbol) = split_symbol(given)?;
-    let market = Market::from_venue(venue);
-    let whole = market.is_none() && matches!(interval, Interval::D1 | Interval::W1);
+    let yahoo = venue == yahoo::VENUE;
+    let whole = yahoo && matches!(interval, Interval::D1 | Interval::W1);
     let known = catalog.instrument(symbol, venue).map_err(text)?;
     let last = match &known {
         Some((id, _)) if !whole => catalog
@@ -70,7 +80,7 @@ pub fn fetch(
             .map(|s| s.last),
         _ => None,
     };
-    let first = match market.is_some() && interval < Interval::D1 {
+    let first = match !yahoo && interval < Interval::D1 {
         true => now() - 30 * DAY,
         false => 0,
     };
@@ -395,6 +405,9 @@ pub const LIVE_USAGE: &str =
          Trades on Binance's testnet until Ctrl+C or SIGTERM, with QUANTIKA_BINANCE_KEY and
          QUANTIKA_BINANCE_SECRET_FILE, its Ed25519 private key; --paper fills orders on the
          simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.
+         hyperliquid:BTC,ETH trades Hyperliquid's perpetuals on its testnet, signed with the
+         hex private key in the file QUANTIKA_HYPERLIQUID_SECRET_FILE names, for the account
+         QUANTIKA_HYPERLIQUID_ACCOUNT, if that's an API wallet's key.
          A run at Binance starts from what the account holds, the quote currency's cash and
          the symbols' assets or positions, and reads it again after a reconnect; --cash is
          for --paper. It won't trade an account already holding more in its symbols than
@@ -430,7 +443,7 @@ pub fn live_spec(words: &[String]) -> Result<(Spec, Vec<String>, bool, bool), St
     Ok((spec, words, paper, mainnet))
 }
 
-/// Trades the strategy `words` describe on Binance until `stop` is set, then keeps the run and
+/// Trades the strategy `words` describe on Binance or Hyperliquid until `stop` is set, then keeps the run and
 /// returns its report. It warms up on the last 1000 bars, or those from `--from`. Lines like
 /// fills and closed bars go to `say`; `watch` sees the account after every event, and every
 /// quarter second with none, on the engine's thread, so it must not block.
@@ -448,17 +461,7 @@ pub fn live(
     let (spec, words, paper, mainnet) = live_spec(words)?;
     let entry = strategy(&spec.strategy)?;
     let interval = spec.interval;
-    let mut market = None;
-    for given in &spec.symbols {
-        let (venue, _) = split_symbol(given)?;
-        let on = Market::from_venue(venue)
-            .ok_or_else(|| format!("{given}: live runs trade binance: or binance-usdm: symbols"))?;
-        if market.is_some_and(|market| market != on) {
-            return Err("a live run trades on one market".into());
-        }
-        market = Some(on);
-    }
-    let market = market.ok_or("which symbols?")?;
+    let on = live_venue(&spec.symbols)?;
 
     let from = spec.from.unwrap_or_else(|| now() - 1000 * interval.nanos());
     for given in &spec.symbols {
@@ -493,24 +496,31 @@ pub fn live(
         fx: Vec::new(),
         config: Config {
             base,
-            fractional: false, // Binance's lot sizes hold.
+            fractional: false, // The venue's lot sizes hold.
             ..spec.config
         },
     };
 
     let (events, received) = mpsc::channel();
     // The venue first: it reads the account, which the run then starts from, before any bar.
-    let (mode, venue): (_, Option<Box<dyn Venue>>) = match (paper, mainnet) {
-        (true, _) => ("paper", None),
-        (false, mainnet) => {
+    let instruments = setup.instruments.clone();
+    let venue: Option<Box<dyn Venue>> = match (on, paper) {
+        (_, true) => None,
+        (On::Binance(market), false) => {
             let keys = Keys::from_env()?;
-            let instruments = setup.instruments.clone();
             let binance = Binance::connect(market, mainnet, keys, instruments, events.clone())?;
-            (
-                if mainnet { "MAINNET" } else { "testnet" },
-                Some(Box::new(binance)),
-            )
+            Some(Box::new(binance))
         }
+        (On::Hyperliquid, false) => {
+            let keys = quantika_exec::hyperliquid::Keys::from_env()?;
+            let venue = Hyperliquid::connect(mainnet, keys, instruments, events.clone())?;
+            Some(Box::new(venue))
+        }
+    };
+    let mode = match (paper, mainnet) {
+        (true, _) => "paper",
+        (false, true) => "MAINNET",
+        (false, false) => "testnet",
     };
     let symbols = (setup.instruments.iter())
         .map(|i| (i.symbol.clone(), i.id))
@@ -521,13 +531,20 @@ pub fn live(
         .collect();
     let testnet = !paper && !mainnet;
     let home = catalog.home().to_owned();
+    let ticks = match on {
+        On::Binance(market) => binance::tick_venue(market, testnet),
+        On::Hyperliquid => hyperliquid::tick_venue(testnet),
+    };
     say(format!(
         "recording ticks to {}",
-        home.join("ticks")
-            .join(binance::tick_venue(market, testnet))
-            .display()
+        home.join("ticks").join(ticks).display()
     ));
-    binance::feed(market, testnet, symbols, next, interval, events, Some(home));
+    match on {
+        On::Binance(market) => {
+            binance::feed(market, testnet, symbols, next, interval, events, Some(home))
+        }
+        On::Hyperliquid => hyperliquid::feed(testnet, symbols, next, interval, events, Some(home)),
+    }
     say(format!(
         "{} {mode} on {}, {} bars: warmed up on {warm} bars",
         entry.name,
@@ -583,7 +600,11 @@ pub fn live(
     let elapsed = started.elapsed();
     let mut notes = Vec::new();
     if open > 0 && !paper {
-        notes.push(format!("{open} order(s) still open at Binance"));
+        let at = match on {
+            On::Binance(_) => "Binance",
+            On::Hyperliquid => "Hyperliquid",
+        };
+        notes.push(format!("{open} order(s) still open at {at}"));
     }
     let name = format!("{} {mode}", entry.name);
     let Some(id) = keep(catalog, &name, &words.join(" "), &report, &setup)? else {
@@ -595,6 +616,35 @@ pub fn live(
         elapsed,
         notes,
     }))
+}
+
+/// Where a live run trades.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    Binance(Market),
+    Hyperliquid,
+}
+
+/// The one venue `symbols` are all on, which a live run trades on.
+fn live_venue(symbols: &[String]) -> Result<On, String> {
+    let mut on = None;
+    for given in symbols {
+        let (venue, _) = split_symbol(given)?;
+        let here = match Market::from_venue(venue) {
+            Some(market) => On::Binance(market),
+            None if venue == hyperliquid::VENUE => On::Hyperliquid,
+            None => {
+                return Err(format!(
+                    "{given}: live runs trade binance:, binance-usdm: or hyperliquid: symbols"
+                ));
+            }
+        };
+        if on.is_some_and(|on| on != here) {
+            return Err("a live run trades on one market".into());
+        }
+        on = Some(here);
+    }
+    on.ok_or_else(|| "which symbols?".into())
 }
 
 /// Keeps `report` in the catalog, unless no bar came. Returns its run id.
