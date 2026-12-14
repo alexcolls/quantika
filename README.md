@@ -1,4 +1,9 @@
-# Quantika
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/logo-dark.svg">
+    <img alt="Quantika" src="./assets/brand/logo-light.svg" width="560">
+  </picture>
+</p>
 
 [![CI](https://github.com/alexcolls/quantika/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alexcolls/quantika/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/alexcolls/quantika?sort=semver&display_name=tag&color=22863a)](https://github.com/alexcolls/quantika/releases/latest)
@@ -48,7 +53,7 @@ from source).
 
 ```sh
 git clone https://github.com/alexcolls/quantika && cd quantika
-make install                 # quantika-cli and quantika, into ~/.cargo/bin
+make install                 # quantika-cli and quantika into ~/.cargo/bin, plus its menu entry
 
 quantika-cli fetch SPY QQQ   # daily bars from Yahoo, into the catalog
 quantika-cli backtest sma_cross --symbols SPY,QQQ fast=20 slow=100
@@ -98,6 +103,7 @@ crates/
   strategies/   strategies, and the registry the CLI and TUI run them by name from
   cli/          quantika-cli: the terminal app and the commands; tests/cli.rs is the end-to-end lane
 desktop/        quantika: WezTerm windows running quantika-cli, a project per tab, in your config
+assets/brand/   the logo, the app icon and the social preview
 ```
 
 ## Development
@@ -111,6 +117,25 @@ Every merge to `main` is released: semantic-release reads the Conventional Commi
 last tag, bumps the version in `Cargo.toml`, writes [CHANGELOG.md](./CHANGELOG.md) and publishes
 a GitHub Release. [CONTRIBUTING.md](./CONTRIBUTING.md) has the test lanes, the CI checks and the
 release flow in full.
+
+## Brand
+
+<img src="./assets/brand/icon.svg" alt="The Quantika app icon" width="112" align="right">
+
+A steel cube cut on a diagonal, its halves slid apart along the cut, light leaking from the edge.
+Every asset is in [`assets/brand/`](./assets/brand/); its `index.html`, opened in a browser, shows
+them side by side at every size.
+
+| File | What it is for |
+|---|---|
+| [`icon.svg`](./assets/brand/icon.svg) | The app icon. `make install` puts it in your desktop's menu and dock, with `quantika`'s entry |
+| [`icon.png`](./assets/brand/icon.png) | The app icon as a 512 px bitmap, where an SVG won't do: avatars, chat apps |
+| [`logo-dark.svg`](./assets/brand/logo-dark.svg) | The cube and the wordmark, on a transparent ground, for dark backgrounds |
+| [`logo-light.svg`](./assets/brand/logo-light.svg) | The same for light backgrounds, its steel darker so the cube's top still reads |
+| [`social.png`](./assets/brand/social.png) | GitHub's social preview, 1280×640: upload it in the repository's Settings |
+
+Colours: ground `#0B0E14`; steel `#DFE3E7` to `#51555C`; the edge `#5BE9F5` to `#0596A8`; ink
+`#E6E9EF` on dark and `#151920` on light.
 
 ## License
 
