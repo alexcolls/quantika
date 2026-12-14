@@ -4,4 +4,5 @@
 pub mod alpaca;
 pub mod binance;
 pub mod hyperliquid;
+pub mod oanda;
 mod reconcile;
