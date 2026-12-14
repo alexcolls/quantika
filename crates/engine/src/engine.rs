@@ -508,6 +508,14 @@ impl<'a, S: Strategy> Engine<'a, S> {
                     }
                 }
             }
+            Event::Transfer { amount, .. } => {
+                let cash = self.ctx.cash(&self.ctx.config.base) + amount;
+                self.ctx.portfolio.set_cash(cash);
+                // Not the run's gain or loss: its best moves with it.
+                if let Some(peak) = &mut self.peak {
+                    *peak += amount.to_f64();
+                }
+            }
         }
         self.guard(event);
     }
@@ -516,9 +524,6 @@ impl<'a, S: Strategy> Engine<'a, S> {
     /// live venue gives, and to its drawdown limit throughout. Stopped by the latter, it closes
     /// its positions, and again on each of their bars while any is left, as the venue may have
     /// turned an order down.
-    ///
-    /// ponytail: a withdrawal while a live run goes counts as a loss. Track deposits and
-    /// withdrawals if accounts are funded while runs trade.
     fn guard(&mut self, event: Event) {
         if self.ctx.warming {
             return;
@@ -1267,6 +1272,10 @@ mod tests {
             Event::Account { ts: LATER },
             bar(0),
             fill(1, Side::Buy),
+            Event::Transfer {
+                ts: LATER + 2 * DAY,
+                amount: Money::from_f64(-5_000.0), // Withdrawn: not a loss.
+            },
             trade, // 500 at 97 less 500 at 100: 1,500 down, so it sells them.
             fill(2, Side::Sell),
             bar(1), // After it ended.
@@ -1305,11 +1314,11 @@ mod tests {
         assert_eq!(
             report.halted,
             Some(Halt::Drawdown {
-                peak: 100_000.0,
-                equity: 98_500.0
+                peak: 95_000.0,
+                equity: 93_500.0
             })
         );
-        assert_eq!(report.events, 5, "the last bar came after it ended");
+        assert_eq!(report.events, 6, "the last bar came after it ended");
     }
 
     #[test]

@@ -6,7 +6,12 @@
 //! A run takes the account as it is: as it starts, and after every reconnect, it reads the
 //! account's cash and positions in what it trades, and asks after its orders, holding order
 //! updates back meanwhile. The engine takes all that at once as [`Event::Account`], then the
-//! updates the account didn't have yet.
+//! updates the account didn't have yet. Money moved in or out of the account meanwhile comes as
+//! [`Event::Transfer`], so the run's limits count only its trading.
+//!
+//! ponytail: money moved while the connection is down, or coins moved in or out, show in the
+//! next reading of the account as the run's gain or loss. Read the account's transfer history
+//! on reconnect if accounts are funded while runs trade.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -43,6 +48,15 @@ const DONE: [&str; 5] = [
 ];
 /// Binance's error code for an order it doesn't know.
 const NO_SUCH_ORDER: i64 = -2013;
+/// The reasons for a futures balance change that are money moved in or out, not trading.
+const TRANSFERS: [&str; 6] = [
+    "DEPOSIT",
+    "WITHDRAW",
+    "WITHDRAW_REJECT",
+    "ADMIN_DEPOSIT",
+    "ADMIN_WITHDRAW",
+    "ASSET_TRANSFER",
+];
 
 fn api_url(market: Market, mainnet: bool) -> &'static str {
     match (market, mainnet) {
@@ -427,7 +441,13 @@ impl Session {
     }
 
     fn report(&self, update: &Value) {
-        self.emit(updates(update, &self.tag, &self.instruments));
+        let quote = self.instruments.first().map_or("", |i| i.currency.as_str());
+        let transfer = transfer(update, quote);
+        self.emit(
+            updates(update, &self.tag, &self.instruments)
+                .into_iter()
+                .chain(transfer),
+        );
     }
 
     /// Sends `events` to the engine, or holds them back while the account is being read.
@@ -545,10 +565,17 @@ impl Session {
             }
         }
         shared.accounts.push_back(account);
+        // Fills and transfers up to the account's last update are in it already. Those
+        // transfers go first even so, for the run to know that money came from outside.
+        let as_of = reconciling.as_of;
+        let (transferred, rest): (Vec<Event>, Vec<Event>) = (reconciling.held_back.into_iter())
+            .partition(|event| matches!(event, Event::Transfer { ts, .. } if *ts <= as_of));
+        for event in transferred {
+            self.send(&mut shared, event);
+        }
         let _ = self.events.send(Event::Account { ts: now() });
-        for event in reconciling.held_back {
-            // Fills up to the account's last update are in it already.
-            if !matches!(event, Event::Fill(fill) if fill.ts <= reconciling.as_of) {
+        for event in rest {
+            if !matches!(event, Event::Fill(fill) if fill.ts <= as_of) {
                 self.send(&mut shared, event);
             }
         }
@@ -582,6 +609,7 @@ impl Session {
                         let update: Value = serde_json::from_str(&text).unwrap_or_default();
                         match update["e"].as_str() {
                             Some("ORDER_TRADE_UPDATE") => self.report(&update["o"]),
+                            Some("ACCOUNT_UPDATE") => self.report(&update),
                             Some("listenKeyExpired") => {
                                 if let Some(requests) = self.requests.upgrade() {
                                     let _ = requests.send(self.listen().to_string());
@@ -815,6 +843,25 @@ fn updates(update: &Value, tag: &str, instruments: &[Instrument]) -> Vec<Event> 
     events
 }
 
+/// The money a balance update moved into the account, in `quote`, if it came from outside the
+/// run: spot's balanceUpdate, for deposits, withdrawals and transfers between wallets, or
+/// futures' ACCOUNT_UPDATE for one of [`TRANSFERS`], whose `bc` leaves trading out.
+fn transfer(update: &Value, quote: &str) -> Option<Event> {
+    let number = |value: &Value| value.as_str()?.parse::<f64>().ok();
+    let amount = match update["e"].as_str()? {
+        "balanceUpdate" if update["a"] == quote => number(&update["d"])?,
+        "ACCOUNT_UPDATE" if TRANSFERS.iter().any(|m| update["a"]["m"] == *m) => {
+            let balances = update["a"]["B"].as_array()?;
+            number(&balances.iter().find(|b| b["a"] == quote)?["bc"])?
+        }
+        _ => return None,
+    };
+    Some(Event::Transfer {
+        ts: update["T"].as_i64()? * MS,
+        amount: Money::from_f64(amount),
+    })
+}
+
 /// A trade's fill, with its fee in the instrument's currency. When Binance took the fee in the
 /// asset bought, the fill is for what was left of it, as that is what the account holds.
 fn fill(update: &Value, order: OrderId, instrument: &Instrument, ts: Ts) -> Option<Fill> {
@@ -1039,7 +1086,7 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
     }
 
     #[test]
-    fn orders_filled_while_away_count_once() {
+    fn orders_filled_while_away_and_money_moved_meanwhile_count_once() {
         let (session, events, _) = session(Market::Spot);
         for order in [3, 5] {
             lock(&session.shared)
@@ -1047,8 +1094,9 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
                 .insert(OrderId(order), "BTCUSDT".into());
         }
         session.reconcile();
-        // While it reads: a fill of 3 after the account's last change, but in 3's status, and
-        // one of 5 in the account, but after 5's status was read.
+        // While it reads: a fill of 3 after the account's last change, but in 3's status; one
+        // of 5 in the account, but after 5's status was read; and money moved, before the
+        // account's last change and after.
         let fill = |order: u64, qty: &str, ms: i64| {
             json!({"e":"executionReport","s":"BTCUSDT","c":format!("qk7-{order}"),"C":"",
                 "S":"BUY","x":"TRADE","X":"PARTIALLY_FILLED","l":qty,"L":"50000","n":"0",
@@ -1056,6 +1104,10 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
         };
         session.report(&fill(3, "0.1", 2_500));
         session.report(&fill(5, "0.2", 1_500));
+        let moved = |d: &str, ms: i64| json!({"e":"balanceUpdate","a":"USDT","d":d,"T":ms});
+        session.report(&moved("-100", 1_800));
+        session.report(&moved("50", 2_600));
+        session.report(&json!({"e":"balanceUpdate","a":"BTC","d":"1","T":1_900}));
 
         let answer = |message: Value| session.answer(&message.to_string(), &mut None);
         answer(
@@ -1071,10 +1123,17 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
         answer(status(5, "0.00000000", 1_000));
 
         let sent: Vec<Event> = events.try_iter().collect();
-        let [Event::Account { .. }, Event::Fill(late)] = sent[..] else {
+        let moved_in = |amount: f64, ms: i64| Event::Transfer {
+            ts: ms * MS,
+            amount: Money::from_f64(amount),
+        };
+        let [first, Event::Account { .. }, Event::Fill(late), last] = sent[..] else {
             panic!("{sent:?}")
         };
-        assert_eq!(late.order, OrderId(3));
+        assert_eq!(
+            (first, late.order, last),
+            (moved_in(-100.0, 1_800), OrderId(3), moved_in(50.0, 2_600))
+        );
         // 3: 0.6 left by its status, and the fill still to come takes it there.
         // 5: 1 left by its status, less the fill the engine won't get.
         let shared = lock(&session.shared);
@@ -1086,6 +1145,22 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
             ]
         );
         assert_eq!(shared.open.len(), 2, "both still open");
+
+        // Futures: deposits and withdrawals, not trading or funding.
+        let update = |m: &str| {
+            json!({"e":"ACCOUNT_UPDATE","T":1_679_974_782_150_i64,"E":1_679_974_782_155_i64,
+                "a":{"m":m,"P":[],"B":[{"a":"USDT","wb":"685.31478079","cw":"677.17212454",
+                "bc":"0.00258637"}]}})
+        };
+        assert_eq!(
+            transfer(&update("ADMIN_DEPOSIT"), "USDT"),
+            Some(Event::Transfer {
+                ts: 1_679_974_782_150 * MS,
+                amount: Money::from_f64(0.00258637)
+            })
+        );
+        assert_eq!(transfer(&update("FUNDING_FEE"), "USDT"), None);
+        assert_eq!(transfer(&update("DEPOSIT"), "BUSD"), None);
     }
 
     #[test]
