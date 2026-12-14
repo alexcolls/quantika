@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::ticks::Recorder;
 use crate::ws::{self, Message};
-use crate::{History, note};
+use crate::{History, caught_up, note};
 
 /// Nanoseconds in a millisecond, Binance's unit of time.
 pub const MS: Ts = 1_000_000;
@@ -438,25 +438,6 @@ async fn catch_up(
     caught.into_iter().all(|event| events.send(event).is_ok())
 }
 
-/// The events for bars `found` from REST, each with its symbol's index, in time order, less any
-/// already had, with each symbol's next bar moved past them.
-fn caught_up(mut found: Vec<(usize, InstrumentId, Bar)>, next: &mut [Ts], step: Ts) -> Vec<Event> {
-    found.sort_by_key(|(_, _, bar)| bar.ts);
-    (found.into_iter())
-        .filter_map(|(k, id, bar)| {
-            if bar.ts < next[k] {
-                return None;
-            }
-            next[k] = bar.ts + step;
-            Some(Event::Bar {
-                id,
-                ts: bar.ts + step,
-                bar,
-            })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -511,33 +492,6 @@ mod tests {
 
         let other = spot.replace("BTCUSDT", "ETHUSDT");
         assert_eq!(parse(&other), None, "a symbol it wasn't asked for");
-    }
-
-    #[test]
-    fn missed_bars_go_out_in_time_order_once() {
-        let (a, b) = (InstrumentId(0), InstrumentId(5));
-        let bar = |minute: i64| Bar {
-            ts: minute * 60_000 * MS,
-            ..Bar::default()
-        };
-        // A had bars to minute 9, B to minute 10, when the stream dropped at minute 12.
-        let mut next = [bar(10).ts, bar(11).ts];
-        let found = vec![
-            (0, a, bar(10)),
-            (0, a, bar(11)),
-            (1, b, bar(10)), // Had already.
-            (1, b, bar(11)),
-        ];
-        let sent: Vec<_> = caught_up(found, &mut next, 60_000 * MS)
-            .into_iter()
-            .map(|event| match event {
-                Event::Bar { id, ts, bar } => (id, bar.ts / (60_000 * MS), ts - bar.ts),
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        let minute = 60_000 * MS;
-        assert_eq!(sent, [(a, 10, minute), (a, 11, minute), (b, 11, minute)]);
-        assert_eq!(next, [bar(12).ts, bar(12).ts]);
     }
 
     #[test]
