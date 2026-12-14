@@ -1,4 +1,5 @@
-//! Pre-trade checks: what an order may do to the account before it reaches a venue.
+//! Pre-trade checks, what an order may do to the account before it reaches a venue, and the
+//! limits that stop a run trading.
 
 use std::fmt;
 
@@ -12,6 +13,9 @@ pub struct Limits {
     /// The most of the account's equity the run trades with, in the base currency: it sizes
     /// orders on, and keeps gross exposure within `max_leverage` times, the lesser of the two.
     pub budget: f64,
+    /// How far equity may fall below its best, in the base currency, before the run closes its
+    /// positions and stops trading.
+    pub max_drawdown: f64,
 }
 
 impl Default for Limits {
@@ -21,6 +25,7 @@ impl Default for Limits {
             allow_short: false,
             max_order_value: f64::INFINITY,
             budget: f64::INFINITY,
+            max_drawdown: f64::INFINITY,
         }
     }
 }
@@ -41,6 +46,8 @@ pub enum Reject {
     OrderValue(f64),
     /// The strategy is catching up on history before a live run.
     WarmingUp,
+    /// The run has stopped trading: see its [`Halt`].
+    Halted,
 }
 
 impl fmt::Display for Reject {
@@ -57,8 +64,37 @@ impl fmt::Display for Reject {
             }
             Reject::OrderValue(value) => write!(f, "order value {value:.2} is past the limit"),
             Reject::WarmingUp => write!(f, "still warming up on history"),
+            Reject::Halted => write!(f, "the run has stopped trading"),
         }
     }
 }
 
 impl std::error::Error for Reject {}
+
+/// Why a run stopped trading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Halt {
+    /// Equity fell `max_drawdown` below its best: the run closes its positions.
+    Drawdown { peak: f64, equity: f64 },
+    /// The account a live run started from held more in its instruments than the run may hold,
+    /// so trading would sell what it wasn't given. The run ends as it was.
+    Holdings { gross: f64, allowed: f64 },
+}
+
+impl fmt::Display for Halt {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Halt::Drawdown { peak, equity } => write!(
+                f,
+                "equity fell {:.2} below its best, {peak:.2}, past the drawdown limit",
+                peak - equity
+            ),
+            Halt::Holdings { gross, allowed } => write!(
+                f,
+                "the account already holds {gross:.2} in the run's instruments, more than its \
+                 budget and leverage allow ({allowed:.2}): give it an account of its own, or a \
+                 larger budget"
+            ),
+        }
+    }
+}
