@@ -4,6 +4,20 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.4.0](https://github.com/alexcolls/quantika/compare/v0.3.0...v0.4.0) (2026-12-14)
+
+### Features
+
+* **desktop:** install a menu entry with the app icon ([300a95a](https://github.com/alexcolls/quantika/commit/300a95a3a4b205b4a0639cd37eb768616271f170))
+
+### Documentation
+
+* **readme:** show the logo, and the brand assets with the app icon ([e798858](https://github.com/alexcolls/quantika/commit/e79885875fd6dbab5fd29fda1c0e73bd23fdf67b))
+
+### Chores
+
+* **brand:** add the logo, app icon and social preview ([ab6a45a](https://github.com/alexcolls/quantika/commit/ab6a45acd3e59a9761ad35b26e15df6d28e70dab))
+
 ## [0.3.0](https://github.com/alexcolls/quantika/compare/v0.2.0...v0.3.0) (2026-12-14)
 
 ### Features
