@@ -20,6 +20,7 @@ use crossterm::event::{
 };
 use quantika_core::time::{fmt_date, parse_date};
 use quantika_core::{Bar, Interval, Ts};
+use quantika_data::oanda::Env;
 use quantika_data::yahoo::{self, Quote};
 use quantika_data::{Catalog, RunInfo, Watch};
 use quantika_engine::stats;
@@ -39,6 +40,7 @@ use crate::keymap::{self, Action, Command, Place, Popover};
 use crate::live::{self, Run, Update};
 use crate::modal::{Modal, Then, draw_modal, draw_shell, rank};
 use crate::monitor::{self, Monitor};
+use crate::oanda;
 use crate::session;
 use crate::skills;
 use crate::term::{self, Kind, Terminals};
@@ -117,6 +119,10 @@ pub enum Event {
     Attached(Run, UnixStream),
     /// What the live run attached to says.
     Live(Update),
+    /// An OANDA account as it was read, for its tab.
+    Oanda(Env, Result<Value, String>),
+    /// What closing or canceling something on an OANDA account came to.
+    Acted(Env, Result<String, String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1174,6 +1180,15 @@ impl App {
                 self.monitor.on_bars(symbol, interval, result);
                 self.needs_draw = true;
             }
+            Event::Oanda(env, read) => {
+                self.monitor.on_oanda(env, read);
+                self.needs_draw = true;
+            }
+            Event::Acted(env, result) => {
+                self.message = Some(result.unwrap_or_else(|err| err));
+                self.monitor.refresh_oanda(env);
+                self.needs_draw = true;
+            }
             Event::PtyOutput { id, bytes } => {
                 match &mut self.modal {
                     Some(Modal::Shell { term, cwd }) if term.id() == id => {
@@ -1337,7 +1352,7 @@ impl App {
             }
             Cmd::Fetch(symbol, interval) => self.fetch(symbol, interval, None),
             Cmd::AskFetch => {
-                let title = "Fetch SYMBOL [interval] [from YYYY-MM-DD]: SPY 1d, binance:BTCUSDT 1m, hyperliquid:BTC 1h, alpaca:SPY 5m";
+                let title = "Fetch SYMBOL [interval] [from YYYY-MM-DD]: SPY 1d, binance:BTCUSDT 1m, hyperliquid:BTC 1h, alpaca:SPY 5m, oanda:EUR_USD 1h";
                 self.modal = Some(Modal::input(title, "", Then::Fetch));
             }
             Cmd::Refresh => {
@@ -1347,6 +1362,11 @@ impl App {
             Cmd::Timeframe(by) => self.step_timeframe(by),
             Cmd::AskBacktest(spec) => self.backtest_prompt(spec),
             Cmd::More => self.open_popover(Popover::Actions),
+            Cmd::Account(env) => {
+                self.monitor.open_oanda(env);
+                self.set_focus(Focus::Monitor);
+                self.hide_monitor = false;
+            }
         }
     }
 
@@ -1356,7 +1376,7 @@ impl App {
         match cmd {
             Cmd::None => {}
             Cmd::NewChart => {
-                let title = "Chart a symbol: SPY, BTC-USD, binance:BTCUSDT, binance-usdm:ETHUSDT, hyperliquid:BTC, alpaca:SPY";
+                let title = "Chart a symbol: SPY, BTC-USD, binance:BTCUSDT, binance-usdm:ETHUSDT, hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD";
                 self.modal = Some(Modal::input(title, "", Then::Chart));
             }
             Cmd::EditRun(id) => {
@@ -1371,12 +1391,27 @@ impl App {
                 });
             }
             Cmd::EditLive => {
-                let title = "Live: NAME --symbols binance:A,B [--interval 1m] [--paper | --mainnet] \
-                             [param=value…]";
+                let title = "Live: NAME --symbols binance:A,B or oanda:A,B [--interval 1m] \
+                             [--paper | --mainnet] [param=value…]";
                 self.modal = Some(Modal::input(title, &self.monitor.live_spec, Then::Live));
             }
             Cmd::StartLive => self.go_live(false),
             Cmd::StopLive => self.message = Some(self.monitor.stop_live()),
+            Cmd::OandaAct(env, act) => {
+                self.modal = Some(match env {
+                    Env::Practice => Modal::Confirm {
+                        title: format!("{} on the OANDA practice account?", act.describe()),
+                        then: Then::Oanda(env, act),
+                    },
+                    Env::Live => {
+                        let title = format!(
+                            "{} on the LIVE OANDA account, with real money. Type yes",
+                            act.describe()
+                        );
+                        Modal::input(&title, "", Then::OandaLive(env, act))
+                    }
+                });
+            }
         }
     }
 
@@ -1926,6 +1961,9 @@ impl App {
             }
             Then::Mainnet if value.trim() == "yes" => self.go_live(true),
             Then::Mainnet => self.message = Some("Not started".into()),
+            Then::Oanda(env, act) => self.oanda_act(env, act),
+            Then::OandaLive(env, act) if value.trim() == "yes" => self.oanda_act(env, act),
+            Then::OandaLive(..) => self.message = Some("Not done".into()),
             Then::DeleteRun(id) => {
                 self.catalog.delete_run(id).map_err(text)?;
                 self.monitor.forget_run(id);
@@ -1940,6 +1978,13 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Closes or cancels something on `env`'s OANDA account, on a thread of its own.
+    fn oanda_act(&mut self, env: Env, act: oanda::Act) {
+        self.message = Some(format!("{}…", act.describe()));
+        let tx = self.tx.clone();
+        thread::spawn(move || drop(tx.send(Event::Acted(env, oanda::act(env, &act)))));
     }
 
     /// Runs `work` on a worker thread with its own catalog, unless a job is running already.

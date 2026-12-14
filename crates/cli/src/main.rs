@@ -8,6 +8,7 @@ mod keymap;
 mod live;
 mod modal;
 mod monitor;
+mod oanda;
 mod session;
 mod skills;
 mod term;
@@ -41,7 +42,7 @@ const USAGE: &str = "usage:
   quantika-cli [FOLDER]         the terminal app, in a project folder
   quantika-cli fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]
                                 Yahoo's SPY, or binance:BTCUSDT, binance-usdm:BTCUSDT,
-                                hyperliquid:BTC, alpaca:SPY
+                                hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD
   quantika-cli ls
   quantika-cli strategies
   quantika-cli bench [--instruments 100] [--bars 100000]
@@ -61,7 +62,15 @@ const DRAIN_BUDGET: Duration = Duration::from_millis(8);
 /// Bounded so a flood like `yes` blocks the reader instead of growing memory.
 const CHANNEL_SIZE: usize = 32;
 /// The commands. Any other first argument is the folder the app opens.
-const COMMANDS: [&str; 6] = ["fetch", "ls", "strategies", "backtest", "live", "bench"];
+const COMMANDS: [&str; 7] = [
+    "fetch",
+    "ls",
+    "strategies",
+    "backtest",
+    "live",
+    "oanda",
+    "bench",
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -69,9 +78,10 @@ fn main() -> ExitCode {
         Some(command) if COMMANDS.contains(&command) => run(command, &args[1..]),
         Some("-h" | "--help" | "help") => {
             println!(
-                "{USAGE}{}\n  quantika-cli {}",
+                "{USAGE}{}\n  quantika-cli {}\n  quantika-cli {}",
                 commands::BACKTEST_USAGE,
-                commands::LIVE_USAGE
+                commands::LIVE_USAGE,
+                oanda::USAGE
             );
             Ok(())
         }
@@ -179,6 +189,7 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
             print!("{}", live::serve(&catalog()?, args, &STOP)?);
             Ok(())
         }
+        "oanda" => oanda::command(args),
         "bench" => {
             let number = |name: &str, default: usize| -> Result<usize, String> {
                 option(args, name).map_or(Ok(default), |n| {

@@ -6,6 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use quantika_core::Interval;
 use quantika_core::time::fmt_date;
 use quantika_data::SeriesInfo;
+use quantika_data::oanda::Env;
 use quantika_data::yahoo::{self, Quote};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
@@ -21,10 +22,11 @@ use crate::ui::{self, TabHits, action_row, tab_line};
 pub const TABS: [&str; 3] = ["Watchlist", "Data", "Venues"];
 pub const WATCHLIST: usize = 0;
 pub const DATA: usize = 1;
+pub const VENUES: usize = 2;
 
 /// Where data comes from and orders go: name, venue as symbols are prefixed with it, what it
-/// does, and whether it's here yet.
-const VENUE_ROWS: [(&str, &str, &str, bool); 7] = [
+/// does, and whether it's here yet. The website reads these rows.
+const VENUE_ROWS: [(&str, &str, &str, bool); 8] = [
     ("Yahoo Finance", "", "quotes, bars", true),
     ("Binance spot", "binance", "bars, live feed, orders", true),
     (
@@ -45,9 +47,38 @@ const VENUE_ROWS: [(&str, &str, &str, bool); 7] = [
         "bars, live feed, orders",
         true,
     ),
-    ("Oanda", "", "planned", false),
+    (
+        "Oanda practice",
+        "oanda",
+        "bars, live feed, orders, account",
+        true,
+    ),
+    (
+        "Oanda live",
+        "oanda",
+        "bars, live feed, orders, account",
+        true,
+    ),
     ("IBKR", "", "planned", false),
 ];
+
+/// The variable with each venue row's key, if it needs one.
+const VENUE_KEYS: [&str; 8] = [
+    "",
+    "QUANTIKA_BINANCE_KEY",
+    "QUANTIKA_BINANCE_KEY",
+    "QUANTIKA_HYPERLIQUID_SECRET_FILE",
+    "QUANTIKA_ALPACA_KEY",
+    Env::Practice.token_var(),
+    Env::Live.token_var(),
+    "",
+];
+
+/// The OANDA environment of venue row `at`, if it's one.
+fn row_env(at: usize) -> Option<Env> {
+    let var = *VENUE_KEYS.get(at)?;
+    Env::ALL.into_iter().find(|env| env.token_var() == var)
+}
 
 /// What a key or click in the Explorer asks of the app.
 pub enum Cmd {
@@ -65,6 +96,8 @@ pub enum Cmd {
     AskBacktest(String),
     /// The actions that didn't fit their row.
     More,
+    /// An OANDA account's tab, in the Monitor.
+    Account(Env),
 }
 
 #[derive(Default)]
@@ -113,7 +146,7 @@ impl Explorer {
                 ("f Update", Char('f')),
                 ("b Backtest", Char('b')),
             ],
-            _ => &[],
+            _ => &[("↵ Account", KeyCode::Enter)],
         }
     }
 
@@ -194,6 +227,9 @@ impl Explorer {
             (DATA, KeyCode::Char('f')) => self.series_at().map_or(Cmd::None, |s| {
                 Cmd::Fetch(commands::label(&s.instrument), s.interval)
             }),
+            (VENUES, KeyCode::Enter) => (self.venues.selected())
+                .and_then(row_env)
+                .map_or(Cmd::None, Cmd::Account),
             (DATA, KeyCode::Char('b')) => self.series_at().map_or(Cmd::None, |s| {
                 Cmd::AskBacktest(format!(
                     "sma_cross --symbols {} --interval {} fast=20 slow=100",
@@ -335,27 +371,27 @@ impl Explorer {
                 }
             }
             _ => {
-                let keys = std::env::var_os("QUANTIKA_BINANCE_KEY").is_some();
-                let rows = VENUE_ROWS.iter().map(|&(name, venue, does, here)| {
-                    let (dot, state) = match (here, venue) {
-                        (false, _) => ("○", "phase 4"),
-                        (true, "") if self.offline => ("○", "offline"),
-                        (true, "") => ("●", "online"),
-                        (true, _) if keys => ("●", "keys set"),
-                        (true, _) => ("●", "no keys"),
-                    };
-                    let color = match (here, state) {
-                        (true, "online" | "keys set") => RISE,
-                        (true, _) => theme::NOTE,
-                        (false, _) => MUTED,
-                    };
-                    Row::new([
-                        Cell::from(Span::styled(dot, Style::new().fg(color))),
-                        Cell::from(name),
-                        Cell::from(Span::styled(does, muted)),
-                        Cell::from(Span::styled(state, Style::new().fg(color))),
-                    ])
-                });
+                let rows =
+                    (VENUE_ROWS.iter().zip(VENUE_KEYS)).map(|(&(name, _, does, here), var)| {
+                        let (dot, state) = match (here, var) {
+                            (false, _) => ("○", "phase 4"),
+                            (true, "") if self.offline => ("○", "offline"),
+                            (true, "") => ("●", "online"),
+                            (true, var) if std::env::var_os(var).is_some() => ("●", "keys set"),
+                            (true, _) => ("●", "no keys"),
+                        };
+                        let color = match (here, state) {
+                            (true, "online" | "keys set") => RISE,
+                            (true, _) => theme::NOTE,
+                            (false, _) => MUTED,
+                        };
+                        Row::new([
+                            Cell::from(Span::styled(dot, Style::new().fg(color))),
+                            Cell::from(name),
+                            Cell::from(Span::styled(does, muted)),
+                            Cell::from(Span::styled(state, Style::new().fg(color))),
+                        ])
+                    });
                 let header = Row::new(["", "venue", "does", ""].map(Cell::from)).style(muted);
                 let widths = [
                     Constraint::Length(1),
@@ -427,7 +463,14 @@ mod tests {
             "{spec}"
         );
         explorer.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
-        assert_eq!(explorer.tab, 2, "Venues");
+        assert_eq!(explorer.tab, VENUES);
+        explorer.venues.select(Some(6));
+        assert!(matches!(explorer.on_key(enter), Cmd::Account(Env::Live)));
+        explorer.venues.select(Some(1));
+        assert!(
+            matches!(explorer.on_key(enter), Cmd::None),
+            "Binance has no account tab"
+        );
         explorer.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
         assert_eq!(explorer.tab, WATCHLIST, "round to the first");
         assert!(matches!(explorer.on_key(enter), Cmd::None), "no quote yet");

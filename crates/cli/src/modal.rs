@@ -12,7 +12,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use quantika_data::oanda::Env;
+
 use crate::keymap::Popover;
+use crate::oanda::Act;
 use crate::term::{Term, button_style};
 use crate::theme;
 use crate::ui::{TabHits, tab_line};
@@ -43,6 +46,10 @@ pub enum Then {
     /// `yes`, to start a live run that trades real money.
     Mainnet,
     DeleteRun(i64),
+    /// Close or cancel something on an OANDA practice account.
+    Oanda(Env, Act),
+    /// `yes`, to close or cancel something on a live OANDA account.
+    OandaLive(Env, Act),
     /// F1's list: run the picked command.
     Command,
     /// A footer popover: run the picked command, or change the picked setting and stay open.
