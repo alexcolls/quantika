@@ -4,6 +4,21 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.6.0](https://github.com/alexcolls/quantika/compare/v0.5.1...v0.6.0) (2026-12-14)
+
+### Features
+
+* **install:** add a one-line installer ([2329d02](https://github.com/alexcolls/quantika/commit/2329d021c17c0a089ea40d4196d34706995916d0))
+* **site:** add the quantika.trade website ([979e38c](https://github.com/alexcolls/quantika/commit/979e38c3a2dec05d80256ac00325fca37680edc7))
+
+### Documentation
+
+* **readme:** rewrite the README after the website ([c543fa1](https://github.com/alexcolls/quantika/commit/c543fa19342b089f10ed7cd9de60483ff599c12c))
+
+### Continuous Integration
+
+* **site:** check the website builds from the repo ([1a13704](https://github.com/alexcolls/quantika/commit/1a1370436109453c5445666edaeaadac631ab02c))
+
 ## [0.5.1](https://github.com/alexcolls/quantika/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 ### Code Refactoring
