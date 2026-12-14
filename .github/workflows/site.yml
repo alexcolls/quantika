@@ -1,0 +1,41 @@
+# quantika.trade: checks that the site still builds from the repo it reads. The site takes facts
+# from the Rust code (version, venues, agents, metrics…) and fails its build when one can't be
+# parsed, so a change to those files runs this too. Deploys are `npm run deploy` in site/.
+name: site
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: [site/**, docs/**, install.sh, CHANGELOG.md, LICENSE, Cargo.toml, skills-lock.json, crates/cli/src/**, crates/engine/src/stats.rs, crates/strategies/src/**, .github/workflows/site.yml]
+  push:
+    branches: [main]
+    paths: [site/**, docs/**, install.sh, CHANGELOG.md, LICENSE, Cargo.toml, skills-lock.json, crates/cli/src/**, crates/engine/src/stats.rs, crates/strategies/src/**, .github/workflows/site.yml]
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npx astro check
+      - run: npm run build
+      - name: install.sh is served as it is in the repo
+        run: cmp dist/install.sh ../install.sh && sh -n ../install.sh
