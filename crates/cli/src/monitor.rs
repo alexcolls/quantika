@@ -662,7 +662,8 @@ impl Monitor {
                 "No live run yet. e writes one and enter starts it, as a process of its own that \
                  goes on when Quantika quits. --paper fills orders on the simulator; otherwise \
                  Binance's testnet takes them, with QUANTIKA_BINANCE_KEY and \
-                 QUANTIKA_BINANCE_SECRET_FILE, and --mainnet trades real money.",
+                 QUANTIKA_BINANCE_SECRET_FILE, and --mainnet trades real money, within the \
+                 --budget and --max-drawdown it needs.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));

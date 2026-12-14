@@ -398,12 +398,13 @@ pub const LIVE_USAGE: &str =
          A run at Binance starts from what the account holds, the quote currency's cash and
          the symbols' assets or positions, and reads it again after a reconnect; --cash is
          for --paper. It won't trade an account already holding more in its symbols than
-         --budget and --leverage allow, and ends once --max-drawdown has closed it out. One
-         run at a time, which the TUI's Live tab attaches to, and starts as a process of
+         --budget and --leverage allow, and ends once --max-drawdown has closed it out;
+         --mainnet needs both. One run at a time, which the TUI's Live tab attaches to, and starts as a process of
          its own that outlives the TUI, logging to $QUANTIKA_HOME/live.log.";
 
 /// The spec of the live run `words` describe, with 1m bars unless they say otherwise; the words
 /// it was parsed from, which leave out --paper and --mainnet; and whether they ask for those.
+/// A mainnet run must say how much of the account it trades with and how much it may lose.
 pub fn live_spec(words: &[String]) -> Result<(Spec, Vec<String>, bool, bool), String> {
     let flag = |name: &str| words.iter().any(|word| word == name);
     let (paper, mainnet) = (flag("--paper"), flag("--mainnet"));
@@ -418,6 +419,14 @@ pub fn live_spec(words: &[String]) -> Result<(Spec, Vec<String>, bool, bool), St
         words.extend(["--interval".into(), "1m".into()]);
     }
     let spec = parse_spec(&words)?;
+    let limits = spec.config.limits;
+    if mainnet && !(limits.budget.is_finite() && limits.max_drawdown.is_finite()) {
+        return Err(
+            "--mainnet needs --budget N and --max-drawdown N: how much of the account \
+                    the run trades with, and how far below its best equity it stops"
+                .into(),
+        );
+    }
     Ok((spec, words, paper, mainnet))
 }
 
@@ -811,6 +820,33 @@ mod tests {
                 .starts_with("no venue kraken")
         );
         assert_eq!(yahoo::fx_symbol("USDT", "USD"), "USDT-USD");
+    }
+
+    #[test]
+    fn mainnet_runs_must_say_what_they_may_trade_and_lose() {
+        let run = |line: &str| {
+            live_spec(&words(line))
+                .map(|(_, words, paper, mainnet)| (words.join(" "), paper, mainnet))
+        };
+        let real = "buy_hold --symbols binance:BTCUSDT --mainnet";
+        assert!(
+            run(real)
+                .unwrap_err()
+                .starts_with("--mainnet needs --budget")
+        );
+        assert!(run(&format!("{real} --budget 1000")).is_err());
+        assert_eq!(
+            run(&format!("{real} --budget 1000 --max-drawdown 100")),
+            Ok((
+                "buy_hold --symbols binance:BTCUSDT --budget 1000 --max-drawdown 100 --interval 1m"
+                    .into(),
+                false,
+                true
+            ))
+        );
+        let testnet = "buy_hold --symbols binance:BTCUSDT --interval 5m";
+        assert_eq!(run(testnet), Ok((testnet.into(), false, false)));
+        assert!(run(&format!("{testnet} --paper --mainnet")).is_err());
     }
 
     #[test]
