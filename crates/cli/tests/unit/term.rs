@@ -54,7 +54,7 @@ fn keys_map_to_the_bytes_a_terminal_sends() {
 }
 
 fn parser() -> vt100::Parser<Hooks> {
-    vt100::Parser::new_with_callbacks(24, 80, 0, Hooks::default())
+    vt100::Parser::new_with_callbacks(nonzero(24), nonzero(80), 0, Hooks::default())
 }
 
 #[test]
@@ -67,6 +67,35 @@ fn terminal_queries_get_answers_even_when_split_across_reads() {
     let mut p = parser();
     p.process(b"\x1b[c\x1b[>c\x1b[5n");
     assert_eq!(p.callbacks().reply, b"\x1b[?62;22c\x1b[>1;10;0c\x1b[0n");
+}
+
+#[test]
+fn the_screen_is_drawn_with_its_colors_and_styles() {
+    let mut p = parser();
+    p.process(b"a\x1b[1;31mb\x1b[0;4;38;2;1;2;3;44mc");
+    let mut buf = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 3, 1));
+    ratatui::widgets::Widget::render(PseudoTerminal::new(&Shown(p.screen())), buf.area, &mut buf);
+    let cell = |x: u16| {
+        let cell = &buf[(x, 0)];
+        (cell.symbol(), cell.fg, cell.bg, cell.modifier)
+    };
+    assert_eq!(
+        cell(0),
+        ("a", Color::Reset, Color::Reset, Modifier::empty())
+    );
+    assert_eq!(
+        cell(1),
+        ("b", Color::Indexed(1), Color::Reset, Modifier::BOLD)
+    );
+    assert_eq!(
+        cell(2),
+        (
+            "c",
+            Color::Rgb(1, 2, 3),
+            Color::Indexed(4),
+            Modifier::UNDERLINED
+        )
+    );
 }
 
 #[test]
@@ -216,7 +245,7 @@ fn fake_term(input: Sender<Vec<u8>>) -> Term {
         id: 1,
         kind: Kind::Claude,
         number: 1,
-        parser: vt100::Parser::new_with_callbacks(24, 80, 100, Hooks::default()),
+        parser: vt100::Parser::new_with_callbacks(nonzero(24), nonzero(80), 100, Hooks::default()),
         input,
         master: pair.master,
         child,
