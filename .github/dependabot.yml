@@ -1,0 +1,29 @@
+# Weekly version updates, each through the same ci gate as any other pull request. Their commits
+# are Conventional (`build(deps): …`, `ci(deps): …`), so a merged update cuts a patch release.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # One pull request for everything semver says is compatible; a major needs a human.
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
