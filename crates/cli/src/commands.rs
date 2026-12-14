@@ -551,6 +551,10 @@ pub fn live(
                 fill.price,
                 fill.fee
             )),
+            Some(Event::Transfer { ts, amount }) => say(format!(
+                "{}  transfer  {amount} into the account, not counted as trading",
+                fmt_ts(*ts)
+            )),
             Some(Event::Bar { id, ts, bar }) if ctx.traded().contains(id) => say(format!(
                 "{}  {}  close {}  position {}  equity {:.2}",
                 fmt_ts(*ts),

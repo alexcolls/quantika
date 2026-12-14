@@ -6,11 +6,12 @@
 //! A run takes the account as it is: as it starts, and after every reconnect, it reads the
 //! account's cash and positions in what it trades, and asks after its orders, holding order
 //! updates back meanwhile. The engine takes all that at once as [`Event::Account`], then the
-//! updates the account didn't have yet.
+//! updates the account didn't have yet. Money moved in or out of the account meanwhile comes as
+//! [`Event::Transfer`], so the run's limits count only its trading.
 //!
-//! ponytail: an order partly filled while the connection was down keeps its old remaining
-//! quantity in the engine until it closes, so the run counts too much as on its way. Read its
-//! executedQty when strategies trade with resting orders.
+//! ponytail: money moved while the connection is down, or coins moved in or out, show in the
+//! next reading of the account as the run's gain or loss. Read the account's transfer history
+//! on reconnect if accounts are funded while runs trade.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -47,6 +48,15 @@ const DONE: [&str; 5] = [
 ];
 /// Binance's error code for an order it doesn't know.
 const NO_SUCH_ORDER: i64 = -2013;
+/// The reasons for a futures balance change that are money moved in or out, not trading.
+const TRANSFERS: [&str; 6] = [
+    "DEPOSIT",
+    "WITHDRAW",
+    "WITHDRAW_REJECT",
+    "ADMIN_DEPOSIT",
+    "ADMIN_WITHDRAW",
+    "ASSET_TRANSFER",
+];
 
 fn api_url(market: Market, mainnet: bool) -> &'static str {
     match (market, mainnet) {
@@ -431,7 +441,13 @@ impl Session {
     }
 
     fn report(&self, update: &Value) {
-        self.emit(updates(update, &self.tag, &self.instruments));
+        let quote = self.instruments.first().map_or("", |i| i.currency.as_str());
+        let transfer = transfer(update, quote);
+        self.emit(
+            updates(update, &self.tag, &self.instruments)
+                .into_iter()
+                .chain(transfer),
+        );
     }
 
     /// Sends `events` to the engine, or holds them back while the account is being read.
@@ -543,14 +559,23 @@ impl Session {
         }
         let account = reconciling.account(&self.instruments);
         note(reconciling.said(&account, &self.instruments));
-        for order in &account.closed {
-            shared.open.remove(order);
+        for (order, left) in &account.orders {
+            if left.0 <= 0 {
+                shared.open.remove(order);
+            }
         }
         shared.accounts.push_back(account);
+        // Fills and transfers up to the account's last update are in it already. Those
+        // transfers go first even so, for the run to know that money came from outside.
+        let as_of = reconciling.as_of;
+        let (transferred, rest): (Vec<Event>, Vec<Event>) = (reconciling.held_back.into_iter())
+            .partition(|event| matches!(event, Event::Transfer { ts, .. } if *ts <= as_of));
+        for event in transferred {
+            self.send(&mut shared, event);
+        }
         let _ = self.events.send(Event::Account { ts: now() });
-        for event in reconciling.held_back {
-            // Fills up to the account's last update are in it already.
-            if !matches!(event, Event::Fill(fill) if fill.ts <= reconciling.as_of) {
+        for event in rest {
+            if !matches!(event, Event::Fill(fill) if fill.ts <= as_of) {
                 self.send(&mut shared, event);
             }
         }
@@ -584,6 +609,7 @@ impl Session {
                         let update: Value = serde_json::from_str(&text).unwrap_or_default();
                         match update["e"].as_str() {
                             Some("ORDER_TRADE_UPDATE") => self.report(&update["o"]),
+                            Some("ACCOUNT_UPDATE") => self.report(&update),
                             Some("listenKeyExpired") => {
                                 if let Some(requests) = self.requests.upgrade() {
                                     let _ = requests.send(self.listen().to_string());
@@ -614,7 +640,8 @@ struct Reconciling {
     held: Vec<(f64, Option<f64>)>,
     /// The time of the latest change the answers show: fills up to it are in them.
     as_of: Ts,
-    closed: Vec<OrderId>,
+    /// What is left of each order asked after, and when Binance last changed it.
+    left: Vec<(OrderId, Qty, Ts)>,
     /// Order updates that came meanwhile, held back until the account is in.
     held_back: Vec<Event>,
 }
@@ -686,26 +713,31 @@ impl Reconciling {
         Ok(())
     }
 
-    /// Takes what an order status request says of `order`: closed if it left the book, or if
-    /// Binance doesn't know it, as when the connection dropped before the order reached it.
+    /// Takes what an order status request says of `order`: what is left of it, which is
+    /// nothing if it left the book, or if Binance doesn't know it, as when the connection
+    /// dropped before the order reached it.
     fn order_status(&mut self, order: Option<OrderId>, ok: bool, message: &Value) {
         let Some(order) = order else {
             return;
         };
-        let closed = match ok {
-            true => DONE
-                .iter()
-                .any(|status| message["result"]["status"] == *status),
-            false => message["error"]["code"] == NO_SUCH_ORDER,
+        let result = &message["result"];
+        let qty = |field: &str| Some(Qty::from_f64(result[field].as_str()?.parse().ok()?));
+        let left = match ok {
+            true if DONE.iter().any(|status| result["status"] == *status) => Qty::ZERO,
+            true => match (qty("origQty"), qty("executedQty")) {
+                (Some(ordered), Some(filled)) => ordered - filled,
+                _ => return, // The engine's own count stands.
+            },
+            false if message["error"]["code"] == NO_SUCH_ORDER => Qty::ZERO,
+            false => {
+                let why = message["error"]["msg"]
+                    .as_str()
+                    .unwrap_or("no reason given");
+                return note(format!("binance: order {}'s status: {why}", order.0));
+            }
         };
-        if closed {
-            self.closed.push(order);
-        } else if !ok {
-            let why = message["error"]["msg"]
-                .as_str()
-                .unwrap_or("no reason given");
-            note(format!("binance: order {}'s status: {why}", order.0));
-        }
+        let changed = result["updateTime"].as_i64().map_or(0, |ms| ms * MS);
+        self.left.push((order, left, changed));
     }
 
     /// The account, as the engine counts it: its cash less what its positions cost, so that
@@ -720,8 +752,35 @@ impl Reconciling {
             held: (self.held.iter().zip(instruments))
                 .map(|((qty, entry), i)| (i.id, Qty::from_f64(*qty), entry.map(Price::from_f64)))
                 .collect(),
-            closed: self.closed.clone(),
+            orders: self.orders(),
         }
+    }
+
+    /// What is left of each order asked after, as the engine is to count it. A fill that came
+    /// meanwhile is in the order's status if no later than its last change there, and reaches
+    /// the engine only if later than `as_of`: what is left counts it once either way.
+    fn orders(&self) -> Vec<(OrderId, Qty)> {
+        let fills = || {
+            self.held_back.iter().filter_map(|event| match event {
+                Event::Fill(fill) => Some(fill),
+                _ => None,
+            })
+        };
+        (self.left.iter())
+            .map(|&(order, mut left, changed)| {
+                // A closed one has nothing left, whatever came meanwhile.
+                if left.0 > 0 {
+                    for fill in fills().filter(|fill| fill.order == order) {
+                        match (fill.ts <= changed, fill.ts <= self.as_of) {
+                            (true, false) => left += fill.qty, // Taken off twice otherwise.
+                            (false, true) => left -= fill.qty, // Never taken off otherwise.
+                            _ => {}
+                        }
+                    }
+                }
+                (order, left.max(Qty::ZERO))
+            })
+            .collect()
     }
 
     /// What the account holds, to say: `binance: the account holds 1,000.00 USDT and BTCUSDT
@@ -737,8 +796,13 @@ impl Reconciling {
                 }
             }
         }
-        if !account.closed.is_empty() {
-            said += &format!("; {} order(s) closed while away", account.closed.len());
+        let closed = account
+            .orders
+            .iter()
+            .filter(|(_, left)| left.0 <= 0)
+            .count();
+        if closed > 0 {
+            said += &format!("; {closed} order(s) closed while away");
         }
         said
     }
@@ -777,6 +841,25 @@ fn updates(update: &Value, tag: &str, instruments: &[Instrument]) -> Vec<Event> 
         events.push(Event::Closed { order, ts });
     }
     events
+}
+
+/// The money a balance update moved into the account, in `quote`, if it came from outside the
+/// run: spot's balanceUpdate, for deposits, withdrawals and transfers between wallets, or
+/// futures' ACCOUNT_UPDATE for one of [`TRANSFERS`], whose `bc` leaves trading out.
+fn transfer(update: &Value, quote: &str) -> Option<Event> {
+    let number = |value: &Value| value.as_str()?.parse::<f64>().ok();
+    let amount = match update["e"].as_str()? {
+        "balanceUpdate" if update["a"] == quote => number(&update["d"])?,
+        "ACCOUNT_UPDATE" if TRANSFERS.iter().any(|m| update["a"]["m"] == *m) => {
+            let balances = update["a"]["B"].as_array()?;
+            number(&balances.iter().find(|b| b["a"] == quote)?["bc"])?
+        }
+        _ => return None,
+    };
+    Some(Event::Transfer {
+        ts: update["T"].as_i64()? * MS,
+        amount: Money::from_f64(amount),
+    })
 }
 
 /// A trade's fill, with its fee in the instrument's currency. When Binance took the fee in the
@@ -995,11 +1078,89 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
             Some(&Account {
                 cash: Money::from_f64(1_500.5),
                 held: vec![(InstrumentId(0), Qty::from_f64(0.25), None)],
-                closed: vec![OrderId(3)],
+                orders: vec![(OrderId(3), Qty::ZERO)],
             })
         );
         assert!(shared.open.is_empty() && shared.reconciling.is_none());
         assert_eq!(started.try_recv(), Ok(Ok(())));
+    }
+
+    #[test]
+    fn orders_filled_while_away_and_money_moved_meanwhile_count_once() {
+        let (session, events, _) = session(Market::Spot);
+        for order in [3, 5] {
+            lock(&session.shared)
+                .open
+                .insert(OrderId(order), "BTCUSDT".into());
+        }
+        session.reconcile();
+        // While it reads: a fill of 3 after the account's last change, but in 3's status; one
+        // of 5 in the account, but after 5's status was read; and money moved, before the
+        // account's last change and after.
+        let fill = |order: u64, qty: &str, ms: i64| {
+            json!({"e":"executionReport","s":"BTCUSDT","c":format!("qk7-{order}"),"C":"",
+                "S":"BUY","x":"TRADE","X":"PARTIALLY_FILLED","l":qty,"L":"50000","n":"0",
+                "N":"USDT","T":ms})
+        };
+        session.report(&fill(3, "0.1", 2_500));
+        session.report(&fill(5, "0.2", 1_500));
+        let moved = |d: &str, ms: i64| json!({"e":"balanceUpdate","a":"USDT","d":d,"T":ms});
+        session.report(&moved("-100", 1_800));
+        session.report(&moved("50", 2_600));
+        session.report(&json!({"e":"balanceUpdate","a":"BTC","d":"1","T":1_900}));
+
+        let answer = |message: Value| session.answer(&message.to_string(), &mut None);
+        answer(
+            json!({"id":"sync1-account","status":200,"result":{"updateTime":2_000,
+            "balances":[{"asset":"USDT","free":"900","locked":"0"}]}}),
+        );
+        let status = |order: u64, filled: &str, ms: i64| {
+            json!({"id":format!("sync1-status-qk7-{order}"),"status":200,"result":{
+                "status":"PARTIALLY_FILLED","origQty":"1.00000000","executedQty":filled,
+                "updateTime":ms}})
+        };
+        answer(status(3, "0.40000000", 3_000));
+        answer(status(5, "0.00000000", 1_000));
+
+        let sent: Vec<Event> = events.try_iter().collect();
+        let moved_in = |amount: f64, ms: i64| Event::Transfer {
+            ts: ms * MS,
+            amount: Money::from_f64(amount),
+        };
+        let [first, Event::Account { .. }, Event::Fill(late), last] = sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(
+            (first, late.order, last),
+            (moved_in(-100.0, 1_800), OrderId(3), moved_in(50.0, 2_600))
+        );
+        // 3: 0.6 left by its status, and the fill still to come takes it there.
+        // 5: 1 left by its status, less the fill the engine won't get.
+        let shared = lock(&session.shared);
+        assert_eq!(
+            shared.accounts.front().unwrap().orders,
+            [
+                (OrderId(3), Qty::from_f64(0.7)),
+                (OrderId(5), Qty::from_f64(0.8))
+            ]
+        );
+        assert_eq!(shared.open.len(), 2, "both still open");
+
+        // Futures: deposits and withdrawals, not trading or funding.
+        let update = |m: &str| {
+            json!({"e":"ACCOUNT_UPDATE","T":1_679_974_782_150_i64,"E":1_679_974_782_155_i64,
+                "a":{"m":m,"P":[],"B":[{"a":"USDT","wb":"685.31478079","cw":"677.17212454",
+                "bc":"0.00258637"}]}})
+        };
+        assert_eq!(
+            transfer(&update("ADMIN_DEPOSIT"), "USDT"),
+            Some(Event::Transfer {
+                ts: 1_679_974_782_150 * MS,
+                amount: Money::from_f64(0.00258637)
+            })
+        );
+        assert_eq!(transfer(&update("FUNDING_FEE"), "USDT"), None);
+        assert_eq!(transfer(&update("DEPOSIT"), "BUSD"), None);
     }
 
     #[test]

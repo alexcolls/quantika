@@ -55,8 +55,9 @@ pub struct Account {
     /// spot doesn't. Without one, an unchanged position keeps the run's, and another takes the
     /// last price.
     pub held: Vec<(InstrumentId, Qty, Option<Price>)>,
-    /// The run's orders that are no longer open, which it missed hearing of.
-    pub closed: Vec<OrderId>,
+    /// What is left of each of the run's orders the venue was asked after, as fills may have
+    /// been missed: nothing once one has closed.
+    pub orders: Vec<(OrderId, Qty)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -502,9 +503,17 @@ impl<'a, S: Strategy> Engine<'a, S> {
                     for (id, qty, avg) in account.held {
                         self.ctx.portfolio.hold(id, qty, avg);
                     }
-                    for order in account.closed {
-                        self.ctx.venue.cancel(order);
+                    for (order, left) in account.orders {
+                        self.ctx.venue.left(order, left);
                     }
+                }
+            }
+            Event::Transfer { amount, .. } => {
+                let cash = self.ctx.cash(&self.ctx.config.base) + amount;
+                self.ctx.portfolio.set_cash(cash);
+                // Not the run's gain or loss: its best moves with it.
+                if let Some(peak) = &mut self.peak {
+                    *peak += amount.to_f64();
                 }
             }
         }
@@ -515,9 +524,6 @@ impl<'a, S: Strategy> Engine<'a, S> {
     /// live venue gives, and to its drawdown limit throughout. Stopped by the latter, it closes
     /// its positions, and again on each of their bars while any is left, as the venue may have
     /// turned an order down.
-    ///
-    /// ponytail: a withdrawal while a live run goes counts as a loss. Track deposits and
-    /// withdrawals if accounts are funded while runs trade.
     fn guard(&mut self, event: Event) {
         if self.ctx.warming {
             return;
@@ -1058,8 +1064,8 @@ mod tests {
         assert_eq!(report.equity.last().unwrap().1, (cash + held).to_f64());
     }
 
-    /// A venue that keeps what it was sent, and has an account to give.
-    struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<Order>>>, Option<Account>);
+    /// A venue that keeps what it was sent, and has accounts to give, in turn.
+    struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<Order>>>, Vec<Account>);
 
     impl Venue for Recorder {
         fn submit(&mut self, order: &Order, _: &Instrument) {
@@ -1067,7 +1073,7 @@ mod tests {
         }
         fn cancel(&mut self, _: &Order, _: &Instrument) {}
         fn account(&mut self) -> Option<Account> {
-            self.1.take()
+            (!self.1.is_empty()).then(|| self.1.remove(0))
         }
     }
 
@@ -1103,7 +1109,9 @@ mod tests {
             bar(3, 0), // Replaced long ago: seen, not traded on.
             bar(4, LATER),
             bar(5, LATER),
-            fill(50.0),
+            Event::Account {
+                ts: LATER + 6 * DAY,
+            }, // A reconnect: 50 filled meanwhile.
             fill(100.0),
             bar(6, LATER),
             Event::Trade {
@@ -1127,8 +1135,14 @@ mod tests {
                 Qty::from_f64(100.0),
                 Some(Price::from_f64(95.0)),
             )],
-            closed: Vec::new(),
+            orders: Vec::new(),
         };
+        let reconnected = Account {
+            cash: Money::from_f64(35_000.0),
+            held: vec![(InstrumentId(0), Qty::from_f64(150.0), None)],
+            orders: vec![(OrderId(1), Qty::from_f64(100.0))],
+        };
+        let accounts = vec![account, reconnected];
         let mut tried = Vec::new();
         let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
             tried.push((ctx.bars(id).len(), ctx.target_weight(id, 0.5)));
@@ -1139,7 +1153,7 @@ mod tests {
             &setup(vec![&history], Config::default()),
             Live {
                 events,
-                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), Some(account)))),
+                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), accounts))),
                 watch: Box::new(|_, _| {
                     watched += 1;
                     true
@@ -1157,12 +1171,12 @@ mod tests {
                 (4, warming),              // Stale.
                 (5, Ok(Some(OrderId(1)))), // To 250, half of 50,000, from the 100 held.
                 (6, Ok(None)),             // Already ordered.
-                (7, Ok(None)),             // Filled.
+                (7, Ok(None)),             // Filled, partly while away.
             ]
         );
         let sent = sent.borrow();
         assert_eq!((sent.len(), sent[0].qty), (1, Qty::from_f64(150.0)));
-        assert_eq!(report.fills.len(), 2);
+        assert_eq!(report.fills.len(), 1, "the other was missed");
         assert_eq!((report.events, watched), (9, 9));
         assert_eq!(report.equity[0].1, 50_000.0, "from the account's start");
         // 25,000 in cash and 250 marked at the last trade, 110.
@@ -1188,8 +1202,9 @@ mod tests {
         let account = Account {
             cash: Money::from_f64(1_000.0),
             held: vec![(InstrumentId(0), Qty::from_f64(100.0), None)],
-            closed: Vec::new(),
+            orders: Vec::new(),
         };
+        let accounts = vec![account];
         let sent = std::rc::Rc::default();
         let config = Config {
             limits: Limits {
@@ -1205,7 +1220,7 @@ mod tests {
             &setup(vec![&history], config),
             Live {
                 events,
-                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), Some(account)))),
+                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), accounts))),
                 watch: Box::new(|_, _| true),
             },
         )
@@ -1257,6 +1272,10 @@ mod tests {
             Event::Account { ts: LATER },
             bar(0),
             fill(1, Side::Buy),
+            Event::Transfer {
+                ts: LATER + 2 * DAY,
+                amount: Money::from_f64(-5_000.0), // Withdrawn: not a loss.
+            },
             trade, // 500 at 97 less 500 at 100: 1,500 down, so it sells them.
             fill(2, Side::Sell),
             bar(1), // After it ended.
@@ -1264,10 +1283,10 @@ mod tests {
         for event in after {
             tx.send(event).unwrap();
         }
-        let account = Account {
+        let accounts = vec![Account {
             cash: Money::from_f64(100_000.0),
             ..Account::default()
-        };
+        }];
         let sent = std::rc::Rc::default();
         let config = Config {
             limits: Limits {
@@ -1283,7 +1302,7 @@ mod tests {
             &setup(vec![&history], config),
             Live {
                 events,
-                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), Some(account)))),
+                venue: Some(Box::new(Recorder(std::rc::Rc::clone(&sent), accounts))),
                 watch: Box::new(|_, _| true),
             },
         )
@@ -1295,11 +1314,11 @@ mod tests {
         assert_eq!(
             report.halted,
             Some(Halt::Drawdown {
-                peak: 100_000.0,
-                equity: 98_500.0
+                peak: 95_000.0,
+                equity: 93_500.0
             })
         );
-        assert_eq!(report.events, 5, "the last bar came after it ended");
+        assert_eq!(report.events, 6, "the last bar came after it ended");
     }
 
     #[test]
