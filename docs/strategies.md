@@ -2,7 +2,7 @@
 
 A strategy is a Rust type that implements `quantika_engine::Strategy`, plus an entry in the
 registry in [`crates/strategies`](../crates/strategies/src/lib.rs), which is how the CLI and the
-TUI find it by name. The same code backtests and trades live.
+TUI find it by name. The same code backtests, replays recorded ticks and trades live.
 
 ## The two that ship
 
@@ -18,7 +18,7 @@ TUI find it by name. The same code backtests and trades live.
 ```rust
 //! crates/strategies/src/buy_hold.rs
 use quantika_core::{Bar, InstrumentId};
-use quantika_engine::{Ctx, Strategy, backtest, live};
+use quantika_engine::{Ctx, Strategy, backtest, live, replay};
 
 use crate::Entry;
 
@@ -28,6 +28,7 @@ pub const ENTRY: Entry = Entry {
     params: &[],
     backtest: |setup, _| backtest(BuyHold { bought: Vec::new() }, setup),
     live: |setup, _, feed| live(BuyHold { bought: Vec::new() }, setup, feed),
+    replay: |setup, _, from, ticks| replay(BuyHold { bought: Vec::new() }, setup, from, ticks),
 };
 
 pub struct BuyHold {
@@ -54,8 +55,9 @@ impl Strategy for BuyHold {
 ### Parameters
 
 `params` declares each parameter and its default. They are given on the command line as
-`name=value`, and read with `params.get("name")` in the `backtest` and `live` functions; a name the
-entry does not declare is an error that lists the ones it does. `sma_cross` shows the pattern:
+`name=value`, and read with `params.get("name")` in the `backtest`, `live` and `replay` functions; a
+name the entry does not declare is an error that lists the ones it does. `sma_cross` shows the
+pattern:
 
 ```rust
 params: &[("fast", 20.0), ("slow", 100.0)],
@@ -71,7 +73,7 @@ Everything goes through `Ctx`:
 | Read the clock and the bar interval | `now()`, `interval()` |
 | Know what it trades | `traded()`, `instrument(id)`, `instruments()` |
 | Read history, never the future | `bars(id)`: the bars that have closed |
-| Read the market, live | `quote(id)`: the best bid and offer, once the feed has sent one |
+| Read the market, live or in a tick replay | `quote(id)`: the best bid and offer, once one has come |
 | Read the account | `position(id)`, `entry(id)`, `cash(ccy)`, `equity()`, `open_orders(id)` |
 | Trade | `target_weight(id, w)`, `submit(id, side, qty, kind)`, `cancel(order)` |
 

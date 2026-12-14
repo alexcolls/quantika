@@ -14,7 +14,7 @@ backtest, with its equity curve and fills.
 | Mode | Orders go to | Prices come from | Keys |
 |---|---|---|---|
 | testnet (default) | Binance's testnet | The testnet, so fills and prices come from the same book | Testnet keys |
-| `--paper` | The simulator, which fills them as a backtest would | Binance's production feed | None |
+| `--paper` | The simulator, which fills them on the live quotes and trades, as a replay of the run will | Binance's production feed | None |
 | `--mainnet` | Binance, with real money | Binance's production feed | Mainnet keys |
 
 The TUI asks you to type `yes` before it starts a `--mainnet` run.
@@ -46,15 +46,37 @@ scope a mainnet key.
    `--interval` (one minute by default).
 2. **Warm-up.** The strategy runs over that history with its orders refused, so its indicators are
    ready.
-3. **Live.** The engine takes events from Binance's feed — best bids and offers, trades, and bars
-   as they close — and, outside paper runs, from the account's user data stream: fills, and orders
+3. **Live.** The engine takes events from Binance's feed — best bids and offers, trades, and bars as
+   they close — and, outside paper runs, from the account's user data stream: fills, and orders
    cancelled or refused. Every quote and trade is recorded to `$QUANTIKA_HOME/ticks/`
-   ([Data](./data.md#tick-files)). One WebSocket connection, logged on once with the Ed25519 key, places and
-   cancels orders without signing each one.
+   ([Data](./data.md#tick-files)). One WebSocket connection, logged on once with the Ed25519 key,
+   places and cancels orders without signing each one.
 4. **Stop.** Ctrl+C or SIGTERM stops the run. Orders still open at Binance are reported, not
    cancelled.
 
 A run trades on one market: its symbols are all spot or all USDⓈ-M, and priced in one currency.
+
+## Replaying a run
+
+```sh
+quantika-cli backtest NAME --symbols binance:BTCUSDT --interval 1m --ticks [--latency-ms N]
+```
+
+A backtest with `--ticks` replays the quotes and trades live runs recorded
+([Data](./data.md#tick-files)), with the simulator filling orders on them
+([Architecture](./architecture.md#on-ticks)):
+
+- It spans the days recorded, unless `--from` and `--to` say otherwise.
+- The strategy warms up on the bars before the first tick, as in a live run, then gets the rest of
+  the bars and the ticks, merged in time order. Live runs don't keep their bars, so the bars that
+  closed while the ticks were recorded are fetched first if the catalog lacks them.
+- Ticks replay at the time each one reached us, so the strategy sees them when the live engine
+  did. `--latency-ms` delays each order's arrival at the simulated venue.
+- It replays the market's ticks, which paper and mainnet runs record; testnet ticks are kept apart
+  and not replayed.
+- The run is kept as `NAME ticks`.
+
+Paper runs fill on the live ticks with no latency, so a paper run and its replay fill alike.
 
 ## The daemon and the TUI
 
@@ -85,8 +107,8 @@ A client may send one line: `stop`. The types are `Run`, `Update` and `Snapshot`
 - A run starts flat, with `--cash`, whatever the account holds, and follows only its own orders.
   Reading the account's balances, positions and open orders on start and on reconnect comes with
   account reconciliation.
-- Ticks are recorded but nothing replays them yet: a tick-level simulator is next. Live bars are
-  not stored, and nothing deletes old tick files.
+- Live bars are not stored (a tick replay fetches them), and nothing deletes old tick files.
+- In a replay, bars arrive exactly at their close; in a live run they arrive 100–200 ms later.
 - Bars that close while the feed reconnects are missed, and an order update lost while the user
   data stream reconnects is not recovered.
 - Binance is the only venue. Hyperliquid, Alpaca, Oanda and IBKR are planned, in that order.
