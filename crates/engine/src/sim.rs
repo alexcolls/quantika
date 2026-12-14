@@ -96,6 +96,15 @@ impl SimVenue {
         }
     }
 
+    /// Sets what is left of order `id`, as its venue says, which goes once nothing is.
+    pub fn left(&mut self, id: OrderId, qty: Qty) {
+        if qty.0 <= 0 {
+            self.cancel(id);
+        } else if let Some(order) = self.orders.iter_mut().flatten().find(|o| o.id == id) {
+            order.qty = qty;
+        }
+    }
+
     pub fn open(&self, inst: InstrumentId) -> &[Order] {
         &self.orders[inst.index()]
     }

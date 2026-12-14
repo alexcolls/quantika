@@ -7,10 +7,6 @@
 //! account's cash and positions in what it trades, and asks after its orders, holding order
 //! updates back meanwhile. The engine takes all that at once as [`Event::Account`], then the
 //! updates the account didn't have yet.
-//!
-//! ponytail: an order partly filled while the connection was down keeps its old remaining
-//! quantity in the engine until it closes, so the run counts too much as on its way. Read its
-//! executedQty when strategies trade with resting orders.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -543,8 +539,10 @@ impl Session {
         }
         let account = reconciling.account(&self.instruments);
         note(reconciling.said(&account, &self.instruments));
-        for order in &account.closed {
-            shared.open.remove(order);
+        for (order, left) in &account.orders {
+            if left.0 <= 0 {
+                shared.open.remove(order);
+            }
         }
         shared.accounts.push_back(account);
         let _ = self.events.send(Event::Account { ts: now() });
@@ -614,7 +612,8 @@ struct Reconciling {
     held: Vec<(f64, Option<f64>)>,
     /// The time of the latest change the answers show: fills up to it are in them.
     as_of: Ts,
-    closed: Vec<OrderId>,
+    /// What is left of each order asked after, and when Binance last changed it.
+    left: Vec<(OrderId, Qty, Ts)>,
     /// Order updates that came meanwhile, held back until the account is in.
     held_back: Vec<Event>,
 }
@@ -686,26 +685,31 @@ impl Reconciling {
         Ok(())
     }
 
-    /// Takes what an order status request says of `order`: closed if it left the book, or if
-    /// Binance doesn't know it, as when the connection dropped before the order reached it.
+    /// Takes what an order status request says of `order`: what is left of it, which is
+    /// nothing if it left the book, or if Binance doesn't know it, as when the connection
+    /// dropped before the order reached it.
     fn order_status(&mut self, order: Option<OrderId>, ok: bool, message: &Value) {
         let Some(order) = order else {
             return;
         };
-        let closed = match ok {
-            true => DONE
-                .iter()
-                .any(|status| message["result"]["status"] == *status),
-            false => message["error"]["code"] == NO_SUCH_ORDER,
+        let result = &message["result"];
+        let qty = |field: &str| Some(Qty::from_f64(result[field].as_str()?.parse().ok()?));
+        let left = match ok {
+            true if DONE.iter().any(|status| result["status"] == *status) => Qty::ZERO,
+            true => match (qty("origQty"), qty("executedQty")) {
+                (Some(ordered), Some(filled)) => ordered - filled,
+                _ => return, // The engine's own count stands.
+            },
+            false if message["error"]["code"] == NO_SUCH_ORDER => Qty::ZERO,
+            false => {
+                let why = message["error"]["msg"]
+                    .as_str()
+                    .unwrap_or("no reason given");
+                return note(format!("binance: order {}'s status: {why}", order.0));
+            }
         };
-        if closed {
-            self.closed.push(order);
-        } else if !ok {
-            let why = message["error"]["msg"]
-                .as_str()
-                .unwrap_or("no reason given");
-            note(format!("binance: order {}'s status: {why}", order.0));
-        }
+        let changed = result["updateTime"].as_i64().map_or(0, |ms| ms * MS);
+        self.left.push((order, left, changed));
     }
 
     /// The account, as the engine counts it: its cash less what its positions cost, so that
@@ -720,8 +724,35 @@ impl Reconciling {
             held: (self.held.iter().zip(instruments))
                 .map(|((qty, entry), i)| (i.id, Qty::from_f64(*qty), entry.map(Price::from_f64)))
                 .collect(),
-            closed: self.closed.clone(),
+            orders: self.orders(),
         }
+    }
+
+    /// What is left of each order asked after, as the engine is to count it. A fill that came
+    /// meanwhile is in the order's status if no later than its last change there, and reaches
+    /// the engine only if later than `as_of`: what is left counts it once either way.
+    fn orders(&self) -> Vec<(OrderId, Qty)> {
+        let fills = || {
+            self.held_back.iter().filter_map(|event| match event {
+                Event::Fill(fill) => Some(fill),
+                _ => None,
+            })
+        };
+        (self.left.iter())
+            .map(|&(order, mut left, changed)| {
+                // A closed one has nothing left, whatever came meanwhile.
+                if left.0 > 0 {
+                    for fill in fills().filter(|fill| fill.order == order) {
+                        match (fill.ts <= changed, fill.ts <= self.as_of) {
+                            (true, false) => left += fill.qty, // Taken off twice otherwise.
+                            (false, true) => left -= fill.qty, // Never taken off otherwise.
+                            _ => {}
+                        }
+                    }
+                }
+                (order, left.max(Qty::ZERO))
+            })
+            .collect()
     }
 
     /// What the account holds, to say: `binance: the account holds 1,000.00 USDT and BTCUSDT
@@ -737,8 +768,13 @@ impl Reconciling {
                 }
             }
         }
-        if !account.closed.is_empty() {
-            said += &format!("; {} order(s) closed while away", account.closed.len());
+        let closed = account
+            .orders
+            .iter()
+            .filter(|(_, left)| left.0 <= 0)
+            .count();
+        if closed > 0 {
+            said += &format!("; {closed} order(s) closed while away");
         }
         said
     }
@@ -995,11 +1031,61 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
             Some(&Account {
                 cash: Money::from_f64(1_500.5),
                 held: vec![(InstrumentId(0), Qty::from_f64(0.25), None)],
-                closed: vec![OrderId(3)],
+                orders: vec![(OrderId(3), Qty::ZERO)],
             })
         );
         assert!(shared.open.is_empty() && shared.reconciling.is_none());
         assert_eq!(started.try_recv(), Ok(Ok(())));
+    }
+
+    #[test]
+    fn orders_filled_while_away_count_once() {
+        let (session, events, _) = session(Market::Spot);
+        for order in [3, 5] {
+            lock(&session.shared)
+                .open
+                .insert(OrderId(order), "BTCUSDT".into());
+        }
+        session.reconcile();
+        // While it reads: a fill of 3 after the account's last change, but in 3's status, and
+        // one of 5 in the account, but after 5's status was read.
+        let fill = |order: u64, qty: &str, ms: i64| {
+            json!({"e":"executionReport","s":"BTCUSDT","c":format!("qk7-{order}"),"C":"",
+                "S":"BUY","x":"TRADE","X":"PARTIALLY_FILLED","l":qty,"L":"50000","n":"0",
+                "N":"USDT","T":ms})
+        };
+        session.report(&fill(3, "0.1", 2_500));
+        session.report(&fill(5, "0.2", 1_500));
+
+        let answer = |message: Value| session.answer(&message.to_string(), &mut None);
+        answer(
+            json!({"id":"sync1-account","status":200,"result":{"updateTime":2_000,
+            "balances":[{"asset":"USDT","free":"900","locked":"0"}]}}),
+        );
+        let status = |order: u64, filled: &str, ms: i64| {
+            json!({"id":format!("sync1-status-qk7-{order}"),"status":200,"result":{
+                "status":"PARTIALLY_FILLED","origQty":"1.00000000","executedQty":filled,
+                "updateTime":ms}})
+        };
+        answer(status(3, "0.40000000", 3_000));
+        answer(status(5, "0.00000000", 1_000));
+
+        let sent: Vec<Event> = events.try_iter().collect();
+        let [Event::Account { .. }, Event::Fill(late)] = sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(late.order, OrderId(3));
+        // 3: 0.6 left by its status, and the fill still to come takes it there.
+        // 5: 1 left by its status, less the fill the engine won't get.
+        let shared = lock(&session.shared);
+        assert_eq!(
+            shared.accounts.front().unwrap().orders,
+            [
+                (OrderId(3), Qty::from_f64(0.7)),
+                (OrderId(5), Qty::from_f64(0.8))
+            ]
+        );
+        assert_eq!(shared.open.len(), 2, "both still open");
     }
 
     #[test]
