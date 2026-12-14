@@ -639,7 +639,7 @@ footer.site { width: min(1240px, calc(100% - 2rem)); margin: 0 auto; padding: 3r
 .site .legal { align-items: center; }
 /* Nexow's wordmark as a mask, so it takes the link's color. */
 .nexow { display: inline-flex; align-items: center; gap: 1.2ch; color: var(--muted); text-decoration: none; font-size: 12px; }
-.nexow i { width: 4.4rem; height: 2.75rem; margin: -.75rem 0; background: currentColor; -webkit-mask: url(/nexow.png) center / contain no-repeat; mask: url(/nexow.png) center / contain no-repeat; }
+.nexow i { width: 4.2rem; height: 2.6rem; margin: -.7rem 0; background: currentColor; -webkit-mask: url(/nexow.png) center / contain no-repeat; mask: url(/nexow.png) center / contain no-repeat; }
 .nexow:hover { color: var(--accent); }
 
 /* ---- Icons, and what moves in them ---- */
