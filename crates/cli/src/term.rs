@@ -2,6 +2,7 @@
 //! From kalipso's term.rs, adapted: the install question's OSC is quantika's.
 
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +12,7 @@ use std::thread;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::Frame;
+use ratatui::buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
@@ -254,6 +256,7 @@ impl Term {
     pub fn url_at(&self, column: u16, row: u16) -> Option<String> {
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         let (row, col) = (
             row.checked_sub(self.origin.1)?,
             column.checked_sub(self.origin.0)?,
@@ -360,7 +363,7 @@ impl Term {
         // The widget draws its own cursor block. The real one looks right in every terminal.
         let mut hidden = Cursor::default();
         hidden.hide();
-        frame.render_widget(PseudoTerminal::new(screen).cursor(hidden), area);
+        frame.render_widget(PseudoTerminal::new(&Shown(screen)).cursor(hidden), area);
         if focused && !screen.hide_cursor() && screen.scrollback() == 0 && !scroll_mode {
             let (row, col) = screen.cursor_position();
             frame.set_cursor_position((
@@ -401,7 +404,9 @@ impl Term {
                 pixel_height: 0,
             };
             let _ = self.master.resize(size);
-            self.parser.screen_mut().set_size(rows, cols);
+            self.parser
+                .screen_mut()
+                .set_size(nonzero(rows), nonzero(cols));
         }
     }
 
@@ -449,6 +454,74 @@ fn program(
         }
         Kind::Claude => crate::claude::launch(root, env, claude, conversation, prompt),
         Kind::Agent(agent) => crate::claude::agent(agent, root, env, resume_last),
+    }
+}
+
+/// vt100 sizes are never zero: a pane squeezed to nothing keeps one row or column.
+fn nonzero(n: u16) -> NonZeroU16 {
+    NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
+}
+
+/// A vt100 screen as tui-term draws it, as tui-term's own vt100 feature would, but for the vt100
+/// in use: tui-term 0.3 is built on 0.16.
+// ponytail: delete it, with tui-term's `default-features = false`, once a tui-term release is
+// built on this vt100.
+struct Shown<'a>(&'a vt100::Screen);
+
+#[repr(transparent)]
+struct ShownCell(vt100::Cell);
+
+impl tui_term::widget::Screen for Shown<'_> {
+    type C = ShownCell;
+
+    fn cell(&self, row: u16, col: u16) -> Option<&ShownCell> {
+        let cell = self.0.cell(row, col)?;
+        // SAFETY: ShownCell is a vt100::Cell, `repr(transparent)`.
+        Some(unsafe { &*std::ptr::from_ref(cell).cast::<ShownCell>() })
+    }
+
+    fn hide_cursor(&self) -> bool {
+        self.0.hide_cursor()
+    }
+
+    fn cursor_position(&self) -> (u16, u16) {
+        let (row, col) = self.0.cursor_position();
+        let scrolled = u16::try_from(self.0.scrollback()).unwrap_or(u16::MAX);
+        (row.saturating_add(scrolled), col)
+    }
+}
+
+impl tui_term::widget::Cell for ShownCell {
+    fn has_contents(&self) -> bool {
+        self.0.has_contents()
+    }
+
+    fn apply(&self, to: &mut buffer::Cell) {
+        let cell = &self.0;
+        if cell.has_contents() {
+            to.set_symbol(cell.contents());
+        }
+        let mut modifier = Modifier::empty();
+        for (on, it) in [
+            (cell.bold(), Modifier::BOLD),
+            (cell.italic(), Modifier::ITALIC),
+            (cell.underline(), Modifier::UNDERLINED),
+            (cell.inverse(), Modifier::REVERSED),
+            (cell.dim(), Modifier::DIM),
+        ] {
+            modifier.set(it, on);
+        }
+        let color = |color| match color {
+            vt100::Color::Default => Color::Reset,
+            vt100::Color::Idx(i) => Color::Indexed(i),
+            vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+        };
+        to.set_style(
+            Style::reset()
+                .fg(color(cell.fgcolor()))
+                .bg(color(cell.bgcolor()))
+                .add_modifier(modifier),
+        );
     }
 }
 
@@ -520,7 +593,12 @@ pub fn spawn(
         id,
         kind,
         number,
-        parser: vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK, Hooks::default()),
+        parser: vt100::Parser::new_with_callbacks(
+            nonzero(rows),
+            nonzero(cols),
+            SCROLLBACK,
+            Hooks::default(),
+        ),
         input,
         master: pair.master,
         child,
