@@ -137,3 +137,17 @@ jobs:
             make --silent coverage
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Only a commit every lane passed is released, and from this same run's copy of release.yml.
+  release:
+    name: release
+    needs: [lint, unit, e2e, msrv, audit, build]
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/release.yml
+    with:
+      branch: ${{ github.ref_name }}
+      sha: ${{ github.sha }}
