@@ -4,6 +4,19 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.3.0](https://github.com/alexcolls/quantika/compare/v0.2.0...v0.3.0) (2026-12-14)
+
+### Features
+
+* **data:** fetch the bars a live feed missed from REST ([1e6821e](https://github.com/alexcolls/quantika/commit/1e6821ead33e24ce80287f60213bd9ba4ba11ad5))
+* **engine:** place no orders on a bar a newer one has replaced ([c9c8647](https://github.com/alexcolls/quantika/commit/c9c8647bbc6f2d287428855e335e67b0b376588f))
+* **engine:** take a live venue's account as the run's own ([7e7cc3a](https://github.com/alexcolls/quantika/commit/7e7cc3a91282498e9d1b8082e9033818a7f9026f))
+* **exec:** start live runs from the Binance account and read it again on reconnect ([45dcaa1](https://github.com/alexcolls/quantika/commit/45dcaa1dc4779fc941452f27ac36705c5551fa47))
+
+### Documentation
+
+* cover replaying recorded ticks and filling orders on them ([525836b](https://github.com/alexcolls/quantika/commit/525836b92a059d418752ac59eb42342855bd9b1d)), closes [#7](https://github.com/alexcolls/quantika/issues/7)
+
 ## [0.2.0](https://github.com/alexcolls/quantika/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 ### Features
