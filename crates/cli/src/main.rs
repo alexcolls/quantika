@@ -44,6 +44,7 @@ const USAGE: &str = "usage:
   quantika-cli ls
   quantika-cli strategies
   quantika-cli bench [--instruments 100] [--bars 100000]
+  quantika-cli --version
   quantika-cli ";
 
 /// Tells the Quantika window that quantika-cli runs, so it passes Alt+1-4 and Alt+arrows
@@ -71,6 +72,10 @@ fn main() -> ExitCode {
                 commands::BACKTEST_USAGE,
                 commands::LIVE_USAGE
             );
+            Ok(())
+        }
+        Some("-V" | "--version") => {
+            println!("quantika-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         folder => tui(folder.map(str::to_owned)),
