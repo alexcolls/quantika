@@ -3,7 +3,6 @@
 
 use std::time::{Duration, Instant};
 
-use quantika_core::Bar;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -239,66 +238,4 @@ pub fn line(
                 .style(muted),
         );
     frame.render_widget(chart, area);
-}
-
-/// Candles of the last bars that fit in `area`, one a column: a `│` wick from low to high and a
-/// `█` body from open to close, green when it closed up. Prices go on the left.
-pub fn candles(frame: &mut Frame, area: Rect, title: Line<'static>, bars: &[Bar], decimals: usize) {
-    let outer = block(title);
-    let inner = outer.inner(area);
-    frame.render_widget(outer, area);
-    let labels = 12;
-    if bars.is_empty() || inner.height < 3 || inner.width <= labels + 2 {
-        return;
-    }
-    let shown = &bars[bars.len().saturating_sub((inner.width - labels) as usize)..];
-    let low = shown
-        .iter()
-        .map(|b| b.low.to_f64())
-        .fold(f64::MAX, f64::min);
-    let high = shown
-        .iter()
-        .map(|b| b.high.to_f64())
-        .fold(f64::MIN, f64::max);
-    let rows = f64::from(inner.height - 1);
-    let row = |price: f64| -> u16 {
-        let share = if high > low {
-            (high - price) / (high - low)
-        } else {
-            0.5
-        };
-        inner.y + (share * rows).round().clamp(0.0, rows) as u16
-    };
-    let buf = frame.buffer_mut();
-    let muted = Style::new().fg(MUTED);
-    for (y, price) in [
-        (inner.y, high),
-        (inner.y + inner.height / 2, (high + low) / 2.0),
-        (inner.bottom() - 1, low),
-    ] {
-        buf.set_string(
-            inner.x,
-            y,
-            format!(
-                "{:>11}",
-                quantika_data::yahoo::format_price(price, decimals)
-            ),
-            muted,
-        );
-    }
-    for (column, bar) in shown.iter().enumerate() {
-        let x = inner.x + labels + column as u16;
-        let (open, close) = (bar.open.to_f64(), bar.close.to_f64());
-        let color = if close >= open { RISE } else { FALL };
-        for y in row(bar.high.to_f64())..=row(bar.low.to_f64()) {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_char('│').set_fg(color);
-            }
-        }
-        for y in row(open.max(close))..=row(open.min(close)) {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_char('█').set_fg(color);
-            }
-        }
-    }
 }

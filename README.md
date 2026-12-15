@@ -122,8 +122,10 @@ quantika                                                     # the same, in a wi
   CLI, OpenCode, Copilot CLI, Aider, Qwen Code, Cursor CLI, Amp, Crush, Goose or Droid. Each tab
   shows what its agent is doing: ● working, ? waiting on you, ✓ done, ✗ failed. Quantika never
   sees your agents' credentials.
-- **Monitor**: candlestick charts from 1-minute bars to weekly, backtest runs with their metrics,
-  equity and drawdown, and the live run's account, positions and log.
+- **Monitor**: candlestick charts from 1-minute bars to weekly, in real pixels where the terminal
+  draws pictures (half blocks elsewhere), with volume and a cursor: `[`/`]` change the timeframe,
+  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll. Then backtest runs
+  with their metrics, equity and drawdown, and the live run's account, positions and log.
 
 Right-click a Terminal or Monitor tab for its menu: a new tab, reopen the tab closed last
 (`Alt+Shift+T`), duplicate (`Alt+Shift+D`), rename (`Alt+Shift+R`) or close. Drag a tab to move it.
