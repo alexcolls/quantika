@@ -13,10 +13,9 @@
 //! next reading of the account as the run's gain or loss. Read the account's transfer history
 //! on reconnect if accounts are funded while runs trade.
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -35,6 +34,8 @@ use quantika_engine::{Account, Venue};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
 use tokio::task::JoinHandle;
+
+use crate::reconcile::{Reconciling, Shared, lock};
 
 const KEY_VAR: &str = "QUANTIKA_BINANCE_KEY";
 const SECRET_VAR: &str = "QUANTIKA_BINANCE_SECRET_FILE";
@@ -127,26 +128,6 @@ pub struct Binance {
     /// Binance's clock less ours, in milliseconds, as the logon found it.
     offset: Arc<AtomicI64>,
     shared: Arc<Mutex<Shared>>,
-}
-
-/// What the engine's side and the connection's share.
-#[derive(Default)]
-struct Shared {
-    /// This run's orders that may still be open at Binance, and their symbols.
-    open: HashMap<OrderId, String>,
-    /// The account as each reconciliation read it, for the engine to take one per
-    /// [`Event::Account`].
-    accounts: VecDeque<Account>,
-    /// The reconciliation under way, if one is.
-    reconciling: Option<Reconciling>,
-    /// How many reconciliations have started, which tells one's answers from another's.
-    started: u32,
-    /// Told when the first reconciliation is done, or the connection failed before.
-    ready: Option<SyncSender<Result<(), String>>>,
-}
-
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The client order id this run (`tag`) gives order `order`.
@@ -310,9 +291,7 @@ impl Session {
 
     /// Tells [`Binance::connect`] why it failed, while it waits.
     fn fail(&self, why: String) {
-        if let Some(ready) = lock(&self.shared).ready.take() {
-            let _ = ready.send(Err(why));
-        }
+        lock(&self.shared).fail(why);
     }
 
     /// Connects, logs on, and asks for the account's order updates; on spot, whose updates come
@@ -452,21 +431,7 @@ impl Session {
 
     /// Sends `events` to the engine, or holds them back while the account is being read.
     fn emit(&self, events: impl IntoIterator<Item = Event>) {
-        let mut shared = lock(&self.shared);
-        for event in events {
-            if let Some(reconciling) = &mut shared.reconciling {
-                reconciling.held_back.push(event);
-                continue;
-            }
-            self.send(&mut shared, event);
-        }
-    }
-
-    fn send(&self, shared: &mut Shared, event: Event) {
-        if let Event::Closed { order, .. } = event {
-            shared.open.remove(&order);
-        }
-        let _ = self.events.send(event);
+        lock(&self.shared).emit(&self.events, events);
     }
 
     /// Starts reading the account: its cash and positions, and what became of this run's open
@@ -502,14 +467,9 @@ impl Session {
             let params = json!({"symbol": symbol, "origClientOrderId": client});
             waiting.push(ask(format!("status-{client}"), "order.status", params));
         }
-        // An unfinished one's updates are still owed to the engine.
-        let held_back = (shared.reconciling.take()).map_or_else(Vec::new, |r| r.held_back);
-        shared.reconciling = Some(Reconciling {
-            waiting,
-            held: vec![(0.0, None); self.instruments.len()],
-            held_back,
-            ..Reconciling::default()
-        });
+        let earlier = shared.reconciling.take();
+        let reading = Reconciling::new(waiting, self.instruments.len(), earlier);
+        shared.reconciling = Some(reading);
         requests
     }
 
@@ -522,10 +482,9 @@ impl Session {
         else {
             return false;
         };
-        let Some(at) = reconciling.waiting.iter().position(|w| w == what) else {
+        if !reconciling.answered(what) {
             return false;
-        };
-        reconciling.waiting.swap_remove(at);
+        }
         let ok = message["status"] == 200;
         let taken = match what.strip_prefix("status-") {
             Some(client) => {
@@ -539,49 +498,7 @@ impl Session {
                 .unwrap_or("no reason given")
                 .to_owned()),
         };
-        let done = reconciling.waiting.is_empty();
-        let Some(reconciling) = shared.reconciling.take_if(|_| taken.is_err() || done) else {
-            return true;
-        };
-        if let Err(why) = taken {
-            // Without the account, the held updates are all there is.
-            for event in reconciling.held_back {
-                self.send(&mut shared, event);
-            }
-            match shared.ready.take() {
-                Some(ready) => drop(ready.send(Err(format!("Binance: {why}")))),
-                None => note(format!(
-                    "binance: couldn't read the account: {why}. Order updates missed while \
-                     reconnecting aren't recovered"
-                )),
-            }
-            return true;
-        }
-        let account = reconciling.account(&self.instruments);
-        note(reconciling.said(&account, &self.instruments));
-        for (order, left) in &account.orders {
-            if left.0 <= 0 {
-                shared.open.remove(order);
-            }
-        }
-        shared.accounts.push_back(account);
-        // Fills and transfers up to the account's last update are in it already. Those
-        // transfers go first even so, for the run to know that money came from outside.
-        let as_of = reconciling.as_of;
-        let (transferred, rest): (Vec<Event>, Vec<Event>) = (reconciling.held_back.into_iter())
-            .partition(|event| matches!(event, Event::Transfer { ts, .. } if *ts <= as_of));
-        for event in transferred {
-            self.send(&mut shared, event);
-        }
-        let _ = self.events.send(Event::Account { ts: now() });
-        for event in rest {
-            if !matches!(event, Event::Fill(fill) if fill.ts <= as_of) {
-                self.send(&mut shared, event);
-            }
-        }
-        if let Some(ready) = shared.ready.take() {
-            let _ = ready.send(Ok(()));
-        }
+        shared.settle("binance", taken, &self.events, &self.instruments);
         true
     }
 
@@ -626,24 +543,6 @@ impl Session {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
-}
-
-/// A reading of the account under way: what its answers have said so far.
-#[derive(Default)]
-struct Reconciling {
-    /// The requests still unanswered: `account`, `balance`, `positions` or `status-` and an
-    /// order's client id.
-    waiting: Vec<String>,
-    /// The account's cash in the quote currency: spot's balance, or futures' wallet.
-    wallet: f64,
-    /// Each instrument's position, and its entry price if Binance keeps one, by engine id.
-    held: Vec<(f64, Option<f64>)>,
-    /// The time of the latest change the answers show: fills up to it are in them.
-    as_of: Ts,
-    /// What is left of each order asked after, and when Binance last changed it.
-    left: Vec<(OrderId, Qty, Ts)>,
-    /// Order updates that came meanwhile, held back until the account is in.
-    held_back: Vec<Event>,
 }
 
 impl Reconciling {
@@ -737,74 +636,7 @@ impl Reconciling {
             }
         };
         let changed = result["updateTime"].as_i64().map_or(0, |ms| ms * MS);
-        self.left.push((order, left, changed));
-    }
-
-    /// The account, as the engine counts it: its cash less what its positions cost, so that
-    /// with them at their last prices it makes the account's equity. Spot's holdings cost
-    /// nothing so: their cash is apart.
-    fn account(&self, instruments: &[Instrument]) -> Account {
-        let cost: f64 = (self.held.iter().zip(instruments))
-            .map(|((qty, entry), i)| qty * entry.unwrap_or(0.0) * i.multiplier as f64)
-            .sum();
-        Account {
-            cash: Money::from_f64(self.wallet - cost),
-            held: (self.held.iter().zip(instruments))
-                .map(|((qty, entry), i)| (i.id, Qty::from_f64(*qty), entry.map(Price::from_f64)))
-                .collect(),
-            orders: self.orders(),
-        }
-    }
-
-    /// What is left of each order asked after, as the engine is to count it. A fill that came
-    /// meanwhile is in the order's status if no later than its last change there, and reaches
-    /// the engine only if later than `as_of`: what is left counts it once either way.
-    fn orders(&self) -> Vec<(OrderId, Qty)> {
-        let fills = || {
-            self.held_back.iter().filter_map(|event| match event {
-                Event::Fill(fill) => Some(fill),
-                _ => None,
-            })
-        };
-        (self.left.iter())
-            .map(|&(order, mut left, changed)| {
-                // A closed one has nothing left, whatever came meanwhile.
-                if left.0 > 0 {
-                    for fill in fills().filter(|fill| fill.order == order) {
-                        match (fill.ts <= changed, fill.ts <= self.as_of) {
-                            (true, false) => left += fill.qty, // Taken off twice otherwise.
-                            (false, true) => left -= fill.qty, // Never taken off otherwise.
-                            _ => {}
-                        }
-                    }
-                }
-                (order, left.max(Qty::ZERO))
-            })
-            .collect()
-    }
-
-    /// What the account holds, to say: `binance: the account holds 1,000.00 USDT and BTCUSDT
-    /// 0.5 at 50000`.
-    fn said(&self, account: &Account, instruments: &[Instrument]) -> String {
-        let quote = instruments.first().map_or("", |i| i.currency.as_str());
-        let mut said = format!("binance: the account holds {:.2} {quote}", self.wallet);
-        for (id, qty, entry) in &account.held {
-            if !qty.is_zero() {
-                said += &format!(" and {} {qty}", instruments[id.index()].symbol);
-                if let Some(entry) = entry {
-                    said += &format!(" at {entry}");
-                }
-            }
-        }
-        let closed = account
-            .orders
-            .iter()
-            .filter(|(_, left)| left.0 <= 0)
-            .count();
-        if closed > 0 {
-            said += &format!("; {closed} order(s) closed while away");
-        }
-        said
+        self.left.push((order, left, Some(changed)));
     }
 }
 
