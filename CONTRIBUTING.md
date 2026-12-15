@@ -63,7 +63,7 @@ That is the gate: `fmt-check`, `lint` (clippy with warnings as errors, every tar
 `make check` is a green pull request, except for two checks that need more than the workspace:
 
 ```sh
-make msrv    # needs the toolchain Cargo.toml's rust-version names: rustup toolchain install 1.89
+make msrv    # needs the toolchain Cargo.toml's rust-version names: rustup toolchain install 1.90
 make audit   # needs cargo-audit and the network: cargo install cargo-audit
 ```
 

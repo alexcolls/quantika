@@ -11,7 +11,7 @@ set -eu
 
 REPO=https://github.com/alexcolls/quantika
 SRC=${QUANTIKA_SRC:-$HOME/quantika}
-MSRV=1.89
+MSRV=1.90
 
 say() { printf '\033[36m›\033[0m %s\n' "$*"; }
 die() { printf '\033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
