@@ -262,6 +262,11 @@ impl<'a> Ctx<'a> {
         self.halted
     }
 
+    /// Whether it is catching up on history, when orders are turned down.
+    pub fn warming(&self) -> bool {
+        self.warming
+    }
+
     pub fn open_orders(&self, id: InstrumentId) -> &[Order] {
         self.venue.open(id)
     }
