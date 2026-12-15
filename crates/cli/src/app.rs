@@ -1139,6 +1139,7 @@ impl App {
                 let quotes = !self.explorer.quotes.is_empty();
                 self.needs_draw |= quotes && self.ticks.is_multiple_of(QUOTE_TURN);
                 self.expire_message();
+                self.needs_draw |= self.terms.tick(Instant::now());
                 self.tend_monitor();
             }
             // Those of a timeframe left before they came are dropped.

@@ -119,8 +119,9 @@ quantika                                                     # the same, in a wi
 - **Explorer**: the Watchlist, the Data in your catalog and the Venues.
 - **Terminal**: shells and coding agents, each in its own pty, as many tabs as you like, resumed
   when you reopen the project. `Alt+T` opens a new tab: Terminal, Claude Code, Codex, Antigravity
-  CLI, OpenCode, Copilot CLI, Aider, Qwen Code, Cursor CLI, Amp, Crush, Goose or Droid. Quantika
-  never sees your agents' credentials.
+  CLI, OpenCode, Copilot CLI, Aider, Qwen Code, Cursor CLI, Amp, Crush, Goose or Droid. Each tab
+  shows what its agent is doing: ● working, ? waiting on you, ✓ done, ✗ failed. Quantika never
+  sees your agents' credentials.
 - **Monitor**: candlestick charts from 1-minute bars to weekly, backtest runs with their metrics,
   equity and drawdown, and the live run's account, positions and log.
 

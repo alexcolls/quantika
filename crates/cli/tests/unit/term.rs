@@ -258,7 +258,109 @@ fn fake_term(input: Sender<Vec<u8>>) -> Term {
         session: None,
         name: None,
         install: None,
+        last_key: None,
+        last_output: Instant::now(),
+        burst: None,
+        guess: Status::Idle,
     }
+}
+
+#[test]
+fn agents_hear_that_status_reports_are_taken_before_the_device_attributes() {
+    let mut p = parser();
+    p.process(b"\x1b]7501;?\x07\x1b[c");
+    assert_eq!(p.callbacks().reply, b"\x1b]7501;?\x1b\\\x1b[?62;22c");
+    assert!(p.callbacks().speaks);
+}
+
+#[test]
+fn a_tab_shows_the_most_pressing_status_its_program_reports() {
+    let (input, _sent) = mpsc::channel();
+    let mut term = fake_term(input);
+    assert_eq!(term.status(), Status::Idle);
+    term.feed(b"\x1b]7501;state=working\x07");
+    assert_eq!(term.status(), Status::Working);
+    term.feed(b"\x1b]7501;state=blocked:kind=permission:msg=UnVuIGxz\x1b\\");
+    assert_eq!(term.status(), Status::Blocked, "ended by ST too");
+    term.feed(b"\x1b]7501;state=done\x07\x1b]7501;id=sub:state=blocked\x07");
+    assert_eq!(
+        term.status(),
+        Status::Blocked,
+        "a subagent waits while the rest is done"
+    );
+    term.feed(b"\x1b]7501;state=clear:id=sub\x07");
+    assert_eq!(term.status(), Status::Done);
+    term.feed(b"\x1b]7501;state=bogus\x07\x1b]7501;id=x\x07\x1b]7501;?no\x07");
+    assert_eq!(term.status(), Status::Done, "not reports, so ignored");
+    term.feed(b"\x1b]7501; id = a/b : state = error \x07");
+    assert_eq!(term.status(), Status::Error);
+    term.feed(b"\x1b]7501;state=clear:id=a\x07");
+    assert_eq!(term.status(), Status::Done, "with the records under it");
+    term.feed(b"\x1b]7501;id=c:state=working\x07\x1b]7501;state=clear\x07");
+    assert_eq!(term.status(), Status::Idle, "a bare clear clears them all");
+    for id in 0..100 {
+        term.feed(format!("\x1b]7501;id={id}:state=working\x07").as_bytes());
+    }
+    assert_eq!(term.parser.callbacks().records.len(), MAX_RECORDS);
+}
+
+#[test]
+fn typing_in_a_tab_sees_what_its_program_finished() {
+    let (input, _sent) = mpsc::channel();
+    let mut term = fake_term(input);
+    term.feed(b"\x1b]7501;state=done\x07\x1b]7501;id=w:state=working\x07");
+    let mut scroll_mode = false;
+    term.on_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut scroll_mode,
+    );
+    assert_eq!(term.status(), Status::Working, "only what's done is seen");
+    term.feed(b"\x1b]7501;state=clear\x07\x1b]7501;state=error\x07");
+    term.paste("x");
+    assert_eq!(term.status(), Status::Idle);
+}
+
+#[test]
+fn an_agent_that_does_not_say_is_guessed_from_its_output() {
+    let (input, _sent) = mpsc::channel();
+    let mut term = fake_term(input);
+    assert!(term.guesses(), "a Claude tab, until it speaks");
+    let start = Instant::now();
+    let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+    term.output(at(0.1));
+    term.output(at(3.0));
+    assert!(
+        !term.tick(at(9.0)),
+        "no task before the user types: a logo shown on start isn't one"
+    );
+    term.last_key = Some(start);
+    term.output(at(0.5));
+    term.output(at(0.9));
+    assert!(!term.tick(at(5.0)), "a key's echo isn't work");
+    term.output(at(10.0));
+    term.output(at(11.0));
+    assert!(!term.tick(at(11.5)), "nor is a moment's output");
+    term.output(at(12.5));
+    assert!(term.tick(at(13.0)));
+    assert_eq!(term.status(), Status::Working, "output that goes on is");
+    assert!(!term.tick(at(15.0)), "still at work");
+    assert!(term.tick(at(15.5)));
+    assert_eq!(term.status(), Status::Done, "until it stops");
+    term.output(at(20.0));
+    assert!(!term.tick(at(25.0)));
+    assert_eq!(term.status(), Status::Done, "a redraw leaves it done");
+    let mut scroll_mode = false;
+    term.on_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut scroll_mode,
+    );
+    assert_eq!(term.status(), Status::Idle, "seen");
+
+    term.feed(b"\x1b]7501;?\x07");
+    assert!(!term.guesses(), "it speaks for itself");
+    term.kind = Kind::Shell;
+    term.parser.callbacks_mut().speaks = false;
+    assert!(!term.guesses(), "a shell's output is no agent's work");
 }
 
 #[test]

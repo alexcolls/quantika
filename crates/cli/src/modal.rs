@@ -343,7 +343,7 @@ fn draw_popover(
     if let Some((titles, active)) = tabs
         && !inner.is_empty()
     {
-        let (line, at) = tab_line(titles, active, Rect { height: 1, ..inner });
+        let (line, at) = tab_line(titles, &[], active, Rect { height: 1, ..inner });
         frame.render_widget(Paragraph::new(line), inner);
         tab_hits = at;
         inner.y += 1;

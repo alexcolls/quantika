@@ -416,7 +416,7 @@ impl Monitor {
         let titles: Vec<String> = (self.tabs.iter().enumerate())
             .map(|(index, tab)| tab.title(index))
             .collect();
-        let (line, hits) = tab_line(&titles, self.active, area);
+        let (line, hits) = tab_line(&titles, &[], self.active, area);
         self.hits = hits;
         frame.render_widget(Paragraph::new(line), Rect { height: 1, ..area });
         let body = Rect {
@@ -446,7 +446,7 @@ impl Monitor {
         let [frames, chart] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         let labels = TIMEFRAMES.map(|(name, ..)| name.to_owned());
-        let (mut line, hits) = tab_line(&labels, timeframe, frames);
+        let (mut line, hits) = tab_line(&labels, &[], timeframe, frames);
         self.frames = hits;
         let style = if candles { "  candles" } else { "  line" };
         line.spans.push(Span::styled(style, Style::new().fg(MUTED)));

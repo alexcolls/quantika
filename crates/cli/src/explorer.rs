@@ -233,7 +233,7 @@ impl Explorer {
         if area.height < 3 {
             return;
         }
-        let (line, hits) = tab_line(&TABS.map(str::to_owned), self.tab, area);
+        let (line, hits) = tab_line(&TABS.map(str::to_owned), &[], self.tab, area);
         self.tabs = hits;
         frame.render_widget(Paragraph::new(line), Rect { height: 1, ..area });
         let titles: Vec<&str> = self.actions().iter().map(|(title, _)| *title).collect();
