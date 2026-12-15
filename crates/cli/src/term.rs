@@ -997,6 +997,23 @@ impl Terminals {
             .collect()
     }
 
+    /// How many tabs are blocked, working, done and failed, for the window's tab.
+    pub fn statuses(&self) -> [usize; 4] {
+        let mut counts = [0; 4];
+        for tab in &self.tabs {
+            if let Tab::Run(term) = tab {
+                match term.status() {
+                    Status::Blocked => counts[0] += 1,
+                    Status::Working => counts[1] += 1,
+                    Status::Done => counts[2] += 1,
+                    Status::Error => counts[3] += 1,
+                    Status::Idle => {}
+                }
+            }
+        }
+        counts
+    }
+
     /// Brings the tabs' guesses up to `now`. Returns whether one changed.
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut changed = false;
@@ -1328,7 +1345,7 @@ impl Terminals {
 
 /// The icon at the end of a tab for what its program is doing: working, waiting on the user,
 /// done or failed.
-fn mark(status: Status) -> Span<'static> {
+pub fn mark(status: Status) -> Span<'static> {
     let (icon, style) = match status {
         Status::Idle => return Span::raw(""),
         Status::Working => ("●", Style::new().fg(crate::theme::accent())),

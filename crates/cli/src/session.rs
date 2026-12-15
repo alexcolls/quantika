@@ -76,6 +76,82 @@ pub fn recent(config: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, root)| root).collect()
 }
 
+/// Where the Quantika window keeps its tabs, next to the settings file, `config`. Its
+/// `desktop/quantika.lua` writes it as they change and reopens them from it. A list of windows,
+/// each `{"active": index, "tabs": [{"pane": id, "root": folder, "agents": "0 1 0 0"} or
+/// {"pane": id, "cwd": folder} or {"pane": id, "welcome": true}]}`: a project tab, a shell's
+/// and one on the welcome, each also with the `"title"` its tab shows.
+pub fn window_file(config: &Path) -> PathBuf {
+    config.with_file_name("window.json")
+}
+
+/// The Quantika window's record: its windows, each with its tabs. Empty without one.
+fn windows(config: &Path) -> Vec<Value> {
+    let saved: Option<Value> =
+        (fs::read(window_file(config)).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    match saved {
+        Some(Value::Array(windows)) => windows,
+        _ => Vec::new(),
+    }
+}
+
+fn tabs_of(window: &Value) -> &[Value] {
+    window["tabs"].as_array().map_or(&[][..], Vec::as_slice)
+}
+
+/// How many of the Quantika window's tabs, in all its windows, aren't the one whose pane is
+/// `pane`, as it saved them. None without a record.
+pub fn other_tabs(config: &Path, pane: u64) -> usize {
+    (windows(config).iter())
+        .flat_map(tabs_of)
+        .filter(|tab| tab["pane"].as_u64() != Some(pane))
+        .count()
+}
+
+/// A tab of the Quantika window, as its record has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowTab {
+    pub pane: u64,
+    /// As its tab shows it: the name Alt+R gave it, or else its project's, or its program's.
+    pub title: String,
+    /// What a project's agents are doing: how many wait on an answer, work, are done and failed.
+    pub agents: [usize; 4],
+}
+
+/// The tabs of the Quantika window that holds the tab whose pane is `pane`, in order, from its
+/// record. Empty without one.
+pub fn window_tabs(config: &Path, pane: u64) -> Vec<WindowTab> {
+    let windows = windows(config);
+    let Some(tabs) = (windows.iter())
+        .map(tabs_of)
+        .find(|tabs| tabs.iter().any(|tab| tab["pane"].as_u64() == Some(pane)))
+    else {
+        return Vec::new();
+    };
+    (tabs.iter())
+        .filter_map(|tab| {
+            let pane = tab["pane"].as_u64()?;
+            let folder = (tab["root"].as_str().or(tab["cwd"].as_str()))
+                .and_then(|dir| Path::new(dir).file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            let title = (tab["title"].as_str().map(str::to_owned))
+                .filter(|title| !title.is_empty())
+                .or(folder)
+                .unwrap_or_else(|| "Quantika".to_owned());
+            let mut agents = [0; 4];
+            let counts = tab["agents"].as_str().unwrap_or_default().split(' ');
+            for (count, text) in agents.iter_mut().zip(counts) {
+                *count = text.parse().unwrap_or(0);
+            }
+            Some(WindowTab {
+                pane,
+                title,
+                agents,
+            })
+        })
+        .collect()
+}
+
 /// What's open now in `root`.
 pub fn save(root: &Path, terms: &Terminals, monitor: &Monitor) -> Value {
     let (tabs, tab) = terms.saved();

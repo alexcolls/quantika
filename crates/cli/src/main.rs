@@ -54,7 +54,16 @@ const USAGE: &str = "usage:
 /// Tells the Quantika window that quantika-cli runs, so it passes Alt+1-4 and Alt+arrows
 /// through. Base64 for "1".
 const USER_VAR_SET: &str = "\x1b]1337;SetUserVar=QUANTIKA=MQ==\x07";
-const USER_VAR_CLEAR: &str = "\x1b]1337;SetUserVar=QUANTIKA=\x07";
+/// Also clears what the Quantika window's tab record reads, see `desktop/quantika.lua`: the
+/// project's folder, what its agents were doing, and that this drew the window's tabs.
+const USER_VAR_CLEAR: &str = concat!(
+    "\x1b]1337;SetUserVar=QUANTIKA=\x07",
+    "\x1b]1337;SetUserVar=QUANTIKA_ROOT=\x07",
+    "\x1b]1337;SetUserVar=QUANTIKA_AGENTS=\x07",
+    "\x1b]1337;SetUserVar=QUANTIKA_TABS=\x07",
+);
+/// Set by the Quantika window for a second tab on a project, as a duplicate: see `App::fresh`.
+const FRESH_VAR: &str = "QUANTIKA_FRESH";
 /// Saves the terminal's title, and puts it back.
 const TITLE_PUSH: &str = "\x1b[22;0t";
 const TITLE_POP: &str = "\x1b[23;0t";
@@ -313,12 +322,16 @@ fn event_loop(
     let name = root
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
+    // And the folder itself, for the Quantika window to reopen this tab here next time.
+    let folder = theme::user_var("QUANTIKA_ROOT", &root.to_string_lossy());
     execute!(
         stdout(),
-        SetTitle(name.unwrap_or_else(|| "Quantika".into()))
+        SetTitle(name.unwrap_or_else(|| "Quantika".into())),
+        Print(folder)
     )?;
     let _ = std::env::set_current_dir(&root);
     let mut app = App::new(root, catalog, tx.clone());
+    app.fresh = std::env::var_os(FRESH_VAR).is_some();
     usage::watch(tx, app.in_window);
     app.watch_quotes();
     app.restore_session();

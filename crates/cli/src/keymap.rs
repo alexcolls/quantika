@@ -43,6 +43,8 @@ pub enum Popover {
     Actions,
     /// The right-click menu of a Terminal or Monitor tab.
     Tab,
+    /// The right-click menu of a project's tab, on the Quantika window's tab row.
+    ProjectTab,
     /// What the data home holds, and what the machine and Quantika use.
     Stats,
 }
@@ -51,7 +53,10 @@ impl Popover {
     /// Whether its rows end in the keys that do the same, drawn as keycaps.
     pub fn shows_keys(self) -> bool {
         use Popover::*;
-        matches!(self, Project | Keys | Claude | Layout | Actions | Tab)
+        matches!(
+            self,
+            Project | Keys | Claude | Layout | Actions | Tab | ProjectTab
+        )
     }
 }
 
@@ -212,6 +217,19 @@ pub const COMMANDS: &[Command] = &[
     window("New window: the welcome", "", "window"),
     window("Next project tab", "Ctrl+Tab", "next"),
     window("Previous project tab", "Ctrl+Shift+Tab", "previous"),
+    window(
+        "Reopen the project tab closed last",
+        "Ctrl+Shift+R",
+        "reopen",
+    ),
+    window("Duplicate the project tab", "Ctrl+Shift+D", "duplicate"),
+    window("Rename the project tab", "Alt+R", "rename"),
+    window("Close the project tab", "Ctrl+Shift+W", "close"),
+    window(
+        "Full screen, and back to the small window",
+        "Alt+Enter",
+        "fullscreen",
+    ),
     window("Split: a terminal above", "Alt+Shift+↑", "split Up"),
     window("Split: a terminal below", "Alt+Shift+↓", "split Down"),
     window("Split: a terminal on the left", "Alt+Shift+←", "split Left"),
