@@ -131,9 +131,9 @@ quantika                                                     # the same, in a wi
   runs to draw their equity together. And the live run's account, positions, equity and log.
 
 A new backtest, and a live run's `e` Edit, open a form: the strategy and its parameters, the
-symbols, the interval and dates, a live run's mode (Testnet, Paper or Mainnet) and the rest under
-More options. Enter runs it once the command line's own parser takes it, and a mistake stays in
-the form, under the field it's about.
+symbols, the interval and dates, a live run's mode (Test account, Paper or Mainnet) and the
+rest under More options. Enter runs it once the command line's own parser takes it, and a
+mistake stays in the form, under the field it's about.
 
 Right-click a Terminal or Monitor tab for its menu: a new tab, reopen the tab closed last
 (`Alt+Shift+T`), duplicate (`Alt+Shift+D`), rename (`Alt+Shift+R`) or close. Drag a tab to move it.
