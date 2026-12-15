@@ -1960,6 +1960,7 @@ dependencies = [
 name = "quantika-strategies"
 version = "0.16.0"
 dependencies = [
+ "quantika-agents",
  "quantika-core",
  "quantika-engine",
 ]
