@@ -599,12 +599,13 @@ fn program(
             command
         }
         Kind::Shell => {
-            // The user's login shell.
+            // The user's login shell, with the git branch in its prompt.
             let mut command = CommandBuilder::new_default_prog();
             command.cwd(root);
             for (key, value) in env {
                 command.env(key, value);
             }
+            crate::shell::hook(&mut command);
             command
         }
         Kind::Claude => crate::claude::launch(root, env, claude, conversation, prompt),

@@ -10,6 +10,7 @@ mod live;
 mod modal;
 mod monitor;
 mod session;
+mod shell;
 mod skills;
 mod term;
 mod theme;
@@ -77,6 +78,8 @@ fn main() -> ExitCode {
             );
             Ok(())
         }
+        // The Quantika window's shells start through here, for the git branch in their prompt.
+        Some("--shell") => Err(shell::login().to_string()),
         Some("-V" | "--version") => {
             println!("quantika-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(())
