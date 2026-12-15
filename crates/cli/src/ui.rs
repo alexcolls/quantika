@@ -1,14 +1,12 @@
 //! Widgets the panes share: kalipso's tab rows and action rows, with where each tab or button
-//! landed for mouse clicks, and quantika's line charts and candles.
+//! landed for mouse clicks.
 
 use std::time::{Duration, Instant};
 
-use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Block, BorderType, Chart, Dataset, GraphType, Paragraph};
+use ratatui::widgets::{Block, BorderType};
 use unicode_width::UnicodeWidthStr;
 
 use crate::theme::{FALL, MUTED, RISE};
@@ -186,56 +184,4 @@ pub fn direction_color(change: f64) -> Color {
     } else {
         MUTED
     }
-}
-
-/// A braille line of `points` in `area`, with its low and high on the y axis and `x_labels`
-/// under it. From kalipso's Markets chart.
-pub fn line(
-    frame: &mut Frame,
-    area: Rect,
-    title: Line<'static>,
-    points: &[(f64, f64)],
-    color: Color,
-    y_label: impl Fn(f64) -> String,
-    x_labels: [String; 2],
-) {
-    let (Some(&(start, _)), Some(&(end, _))) = (points.first(), points.last()) else {
-        frame.render_widget(
-            Paragraph::new("no data")
-                .style(Style::new().fg(MUTED))
-                .block(block(title)),
-            area,
-        );
-        return;
-    };
-    let (low, high) = (points.iter()).fold((f64::MAX, f64::MIN), |(low, high), &(_, y)| {
-        (low.min(y), high.max(y))
-    });
-    // A flat line in the middle, rather than none.
-    let pad = if high > low {
-        0.0
-    } else {
-        high.abs().max(1.0) / 100.0
-    };
-    let muted = Style::new().fg(MUTED);
-    let data = Dataset::default()
-        .marker(Marker::Braille)
-        .graph_type(GraphType::Line)
-        .style(Style::new().fg(color))
-        .data(points);
-    let chart = Chart::new(vec![data])
-        .block(block(title))
-        .x_axis(
-            Axis::default()
-                .bounds([start, end.max(start + 1.0)])
-                .labels(x_labels)
-                .style(muted),
-        )
-        .y_axis(
-            Axis::default()
-                .bounds([low - pad, high + pad])
-                .labels([y_label(low - pad), y_label(high + pad)])
-                .style(muted),
-        );
-    frame.render_widget(chart, area);
 }

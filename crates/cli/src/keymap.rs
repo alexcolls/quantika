@@ -379,6 +379,18 @@ pub const COMMANDS: &[Command] = &[
         &[(Char('['), NONE)],
     ),
     keys(
+        "Monitor: zoom the chart in",
+        "+",
+        Pane(Focus::Monitor),
+        &[(Char('+'), NONE)],
+    ),
+    keys(
+        "Monitor: zoom the chart out",
+        "-",
+        Pane(Focus::Monitor),
+        &[(Char('-'), NONE)],
+    ),
+    keys(
         "Monitor: line or candles",
         "c",
         Pane(Focus::Monitor),
@@ -401,6 +413,24 @@ pub const COMMANDS: &[Command] = &[
         "x",
         Pane(Focus::Monitor),
         &[(Char('x'), NONE)],
+    ),
+    keys(
+        "Monitor: open the run selected in the runs",
+        "Enter",
+        Pane(Focus::Monitor),
+        &[(Enter, NONE)],
+    ),
+    keys(
+        "Monitor: mark the run selected to compare its equity",
+        "Space",
+        Pane(Focus::Monitor),
+        &[(Char(' '), NONE)],
+    ),
+    keys(
+        "Monitor: sort the runs by the next column",
+        "s",
+        Pane(Focus::Monitor),
+        &[(Char('s'), NONE)],
     ),
     keys(
         "Monitor: edit the live run and start it",

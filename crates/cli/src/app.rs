@@ -106,6 +106,7 @@ const FULL_SCREEN: &str = "Full screen, and back to the small window";
 const NEW_BACKTEST: &str = "New backtest…";
 /// The Runs popover's second row: the Live tab.
 const LIVE_RUN: &str = "Live run…";
+const ALL_RUNS: &str = "All runs, to sort and compare…";
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
 /// Seconds a status message shows, unless a key clears it first.
@@ -719,7 +720,9 @@ impl App {
                     let value = (run.metrics.iter()).find(|(n, _)| n == name);
                     stats::format(name, value.map_or(f64::NAN, |m| m.1))
                 };
-                let mut items = vec![NEW_BACKTEST.to_owned(), LIVE_RUN.to_owned()];
+                let mut items = [NEW_BACKTEST, LIVE_RUN, ALL_RUNS]
+                    .map(str::to_owned)
+                    .to_vec();
                 items.extend(self.runs.iter().map(|run| {
                     format!(
                         "#{:<4} {:<12} {:>9}  sharpe {:>6}  dd {:>8}  {}",
@@ -859,6 +862,11 @@ impl App {
                 self.copy(path);
             }
             NEW_BACKTEST => self.backtest_form(&self.spec.clone()),
+            ALL_RUNS => {
+                self.modal = None;
+                self.monitor.open_runs();
+                self.set_focus(Focus::Monitor);
+            }
             LIVE_RUN => {
                 self.modal = None;
                 self.monitor.open_live();
