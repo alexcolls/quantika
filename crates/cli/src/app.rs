@@ -275,6 +275,8 @@ struct TextSelection {
     end: (u16, u16),
     /// Set when the mouse is released. The next draw reads the text and copies it.
     copy: bool,
+    /// The text highlighted in the last draw, for Ctrl+C.
+    text: String,
 }
 
 /// Follows the live run behind `stream`, through the app's channel.
@@ -1291,7 +1293,18 @@ impl App {
     fn on_key(&mut self, key: KeyEvent) {
         self.needs_draw = true;
         self.message = None;
-        self.selection = None;
+        // Any key puts the highlight away. Ctrl+C copies it, as in VS Code's terminal, rather
+        // than interrupt the program.
+        if let Some(selection) = self.selection.take()
+            && (key.code, key.modifiers) == (KeyCode::Char('c'), KeyModifiers::CONTROL)
+            && !selection.text.trim().is_empty()
+        {
+            self.message = Some(format!(
+                "Copied {} characters.",
+                selection.text.chars().count()
+            ));
+            return self.copy(selection.text);
+        }
         if self.modal.is_some() {
             self.on_modal_key(key);
         } else if !self.on_global_key(key) {
@@ -2138,6 +2151,7 @@ impl App {
                     start: position,
                     end: position,
                     copy: false,
+                    text: String::new(),
                 });
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -2191,7 +2205,9 @@ impl App {
             return;
         }
         let text = read_selection(frame.buffer_mut(), rect, selection.start, selection.end);
-        if std::mem::take(&mut selection.copy) && !text.trim().is_empty() {
+        let copy = std::mem::take(&mut selection.copy);
+        selection.text = text.clone();
+        if copy && !text.trim().is_empty() {
             self.message = Some(format!("Copied {} characters.", text.chars().count()));
             self.copy(text);
         }
