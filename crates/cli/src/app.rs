@@ -46,7 +46,7 @@ use crate::session;
 use crate::skills;
 use crate::term::{self, Kind, Terminals};
 use crate::theme;
-use crate::ui::TabHits;
+use crate::ui::{TabHits, tab_line};
 use crate::usage;
 use crate::welcome::{self, home};
 
@@ -89,6 +89,21 @@ const TAB_MENU: [(&str, &str); 5] = [
     ("Rename", "Rename the focused tab"),
     ("Close", "Close the focused tab"),
 ];
+/// A project tab's, on the Quantika window's tab row.
+const PROJECT_TAB_MENU: [(&str, &str); 5] = [
+    ("New project tab", "New project tab: the welcome"),
+    (
+        "Reopen the tab closed last",
+        "Reopen the project tab closed last",
+    ),
+    ("Duplicate", "Duplicate the project tab"),
+    ("Rename", "Rename the project tab"),
+    ("Close", "Close the project tab"),
+];
+/// Ctrl+Q's choice in the Quantika window with other tabs, followed by how many there are.
+const QUIT_ALL: &str = "Quit Quantika: all ";
+/// The Layout popover's row for Alt+Enter in the Quantika window.
+const FULL_SCREEN: &str = "Full screen, and back to the small window";
 const NEW_BACKTEST: &str = "New backtest…";
 /// The Runs popover's second row: the Live tab.
 const LIVE_RUN: &str = "Live run…";
@@ -425,6 +440,28 @@ pub struct App {
     /// times it was asked to do something, to tell each ask from the last.
     edge_sent: Option<&'static str>,
     window_asks: u32,
+    /// What the Quantika window was last told of the Terminal tabs: how many are blocked,
+    /// working, done and failed, for this project's tab.
+    agents_sent: [usize; 4],
+    /// In the Quantika window: this tab's pane, and the window's tabs as its record last had
+    /// them, which this draws on its top row in place of WezTerm's tab bar, so a right-click on
+    /// one opens its menu. See `desktop/quantika.lua`.
+    window_pane: Option<u64>,
+    window_tabs: Vec<session::WindowTab>,
+    /// When the record last changed, to read it again only then.
+    window_read: Option<std::time::SystemTime>,
+    /// Where each of those tabs was drawn, and the + after them, at `window_tabs.len()`.
+    window_hits: TabHits,
+    /// Whether the window was last told that this draws its tabs.
+    tabs_sent: Option<bool>,
+    /// The pane of the project tab whose menu is open.
+    menu_pane: Option<u64>,
+    /// The project tab the left button went down on: a release on it goes to it, and on
+    /// another tab moves it there.
+    window_drag: Option<usize>,
+    /// Set for a second tab on a project, as a duplicate is: it starts afresh, and leaves the
+    /// project's saved session to the first.
+    pub fresh: bool,
     /// The fetch or backtest running, if one is.
     busy: Option<String>,
     /// The next backtest, as the command line takes it.
@@ -493,6 +530,15 @@ impl App {
             in_window: !cfg!(test) && std::env::var_os("QUANTIKA_APP").is_some(),
             edge_sent: None,
             window_asks: 0,
+            agents_sent: [0; 4],
+            window_pane: (std::env::var("WEZTERM_PANE").ok()).and_then(|pane| pane.parse().ok()),
+            window_tabs: Vec::new(),
+            window_read: None,
+            window_hits: TabHits::default(),
+            tabs_sent: None,
+            menu_pane: None,
+            window_drag: None,
+            fresh: false,
             busy: None,
             git: None,
             git_running: false,
@@ -720,9 +766,9 @@ impl App {
                 items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
                 if self.in_window {
                     let splits = ["above", "below", "on the left", "on the right"];
-                    items.extend(splits.into_iter().filter_map(|side| {
-                        keymap::named(&format!("Split: a terminal {side}")).map(Command::item)
-                    }));
+                    let splits = splits.map(|side| format!("Split: a terminal {side}"));
+                    let window = [FULL_SCREEN.to_owned()].into_iter().chain(splits);
+                    items.extend(window.filter_map(|name| keymap::named(&name).map(Command::item)));
                     items.extend(OPACITIES.map(|percent| match percent {
                         DEFAULT_OPACITY => format!("{OPACITY}{percent}% (default)"),
                         _ => format!("{OPACITY}{percent}%"),
@@ -750,6 +796,17 @@ impl App {
                 (
                     title.to_owned(),
                     self.skills.rebuild(&self.terms.programs()),
+                )
+            }
+            Popover::ProjectTab => {
+                let tabs = &self.window_tabs;
+                let at = tabs.iter().position(|tab| Some(tab.pane) == self.menu_pane);
+                let title = at.map_or("Project tab".to_owned(), |at| {
+                    format!("{}: {}", at + 1, tabs[at].title)
+                });
+                (
+                    title,
+                    self.menu(kind).into_iter().map(|(row, _)| row).collect(),
                 )
             }
             Popover::Tab => {
@@ -1156,6 +1213,10 @@ impl App {
 
     /// Reopens the tabs that were open here last time.
     pub fn restore_session(&mut self) {
+        self.read_window(); // Before the first frame, which draws its tabs.
+        if self.fresh {
+            return;
+        }
         let path = session::file(&self.config_path, &self.root);
         let Some(saved) =
             (fs::read(&path).ok()).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -1170,7 +1231,7 @@ impl App {
     /// Saves what's open, when it has changed, so closing the window loses none of it.
     fn save_session(&mut self) {
         let now = session::save(&self.root, &self.terms, &self.monitor);
-        if now == self.session {
+        if now == self.session || self.fresh {
             return;
         }
         let path = session::file(&self.config_path, &self.root);
@@ -1194,6 +1255,7 @@ impl App {
             Event::Input(_) => {}
             Event::Tick => {
                 self.save_session();
+                self.read_window();
                 if self.ticks.is_multiple_of(GIT_CHECK_EVERY) {
                     self.check_git();
                 }
@@ -1315,6 +1377,18 @@ impl App {
         if self.in_window && self.edge_sent != Some(edge) {
             self.edge_sent = Some(edge);
             self.to_terminal += &theme::user_var("QUANTIKA_EDGE", edge);
+        }
+        let agents = self.terms.statuses();
+        if self.in_window && self.agents_sent != agents {
+            self.agents_sent = agents;
+            let [blocked, working, done, failed] = agents;
+            let value = format!("{blocked} {working} {done} {failed}");
+            self.to_terminal += &theme::user_var("QUANTIKA_AGENTS", &value);
+        }
+        let drawn = self.draws_window_tabs();
+        if self.in_window && self.tabs_sent != Some(drawn) {
+            self.tabs_sent = Some(drawn);
+            self.to_terminal += &theme::user_var("QUANTIKA_TABS", if drawn { "1" } else { "" });
         }
     }
 
@@ -1607,6 +1681,14 @@ impl App {
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
+            self.quit();
+            return true;
+        }
+        // The Quantika window's Ctrl+Shift+W closes this project's tab, by quitting.
+        if self.in_window
+            && key.modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            && matches!(key.code, KeyCode::Char('w' | 'W'))
+        {
             self.leave(Then::Quit);
             return true;
         }
@@ -1665,6 +1747,22 @@ impl App {
         };
         let title = format!("Terminal will be closed. {what}");
         self.modal = Some(Modal::Confirm { title, then });
+    }
+
+    /// Ctrl+Q: quits, or in the Quantika window with other tabs, asks whether to quit them too.
+    fn quit(&mut self) {
+        let others = match self.window_pane {
+            Some(pane) if self.in_window => session::other_tabs(&self.config_path, pane),
+            _ => 0,
+        };
+        if others == 0 {
+            return self.leave(Then::Quit);
+        }
+        let items = vec![
+            format!("Quit {}: this tab", self.project_name()),
+            format!("{QUIT_ALL}{} tabs, to reopen them next time", others + 1),
+        ];
+        self.modal = Some(Modal::pick("Quit", items, Then::QuitTabs));
     }
 
     fn new_tab(&mut self) {
@@ -1774,6 +1872,93 @@ impl App {
         };
         self.set_focus(pane);
         self.show_tab(tab);
+    }
+
+    /// A click on the Quantika window's tab `index`, drawn at `at`, or on the + after them: the
+    /// left button goes to it, or drags it to another place, the middle one closes it and the
+    /// right one opens its menu.
+    fn on_window_tab(&mut self, index: usize, button: MouseButton, at: Rect) {
+        let Some(pane) = self.window_tabs.get(index).map(|tab| tab.pane) else {
+            return self.ask_window("tab"); // The +.
+        };
+        match button {
+            // It goes there when the button comes up, unless that's on another tab.
+            MouseButton::Left => self.window_drag = Some(index),
+            MouseButton::Middle => self.ask_window(&format!("close {pane}")),
+            MouseButton::Right => {
+                self.menu_pane = Some(pane);
+                self.anchor = Some(at);
+                self.open_popover(Popover::ProjectTab);
+            }
+        }
+    }
+
+    /// The left button, down on project tab `from`, came up on tab `to`, if on one: the same tab
+    /// is a click, which goes to it, and another moves the tab there.
+    fn drop_window_tab(&mut self, from: usize, to: Option<usize>) {
+        let count = self.window_tabs.len();
+        let Some(to) = to.filter(|&to| to < count && from < count) else {
+            return;
+        };
+        let pane = self.window_tabs[from].pane;
+        if to != from {
+            // Moved here at once, for the row not to wait on the window's record.
+            let tab = self.window_tabs.remove(from);
+            self.window_tabs.insert(to, tab);
+            self.ask_window(&format!("move {pane} {to}"));
+        } else if Some(pane) != self.window_pane {
+            self.ask_window(&format!("activate {pane}"));
+        }
+    }
+
+    /// Reads the Quantika window's record of its tabs again, if it changed.
+    fn read_window(&mut self) {
+        let Some(pane) = self.window_pane.filter(|_| self.in_window) else {
+            return;
+        };
+        let file = session::window_file(&self.config_path);
+        let changed = fs::metadata(&file).and_then(|meta| meta.modified()).ok();
+        if changed.is_none() || changed != self.window_read {
+            self.window_read = changed;
+            let tabs = session::window_tabs(&self.config_path, pane);
+            self.needs_draw |= tabs != self.window_tabs;
+            self.window_tabs = tabs;
+        }
+    }
+
+    /// Whether this draws the Quantika window's tabs: when it has more than this one.
+    fn draws_window_tabs(&self) -> bool {
+        self.in_window && self.window_tabs.len() > 1
+    }
+
+    /// The Quantika window's tabs on the top row, as its tab bar shows them, then a +: each
+    /// with its number, its title and what its agents are doing, this one's as they are now.
+    fn draw_window_tabs(&mut self, frame: &mut Frame, area: Rect) {
+        const PLUS: &str = " + ";
+        let tabs = &self.window_tabs;
+        let titles: Vec<String> = (tabs.iter().enumerate())
+            .map(|(index, tab)| format!("{}: {}", index + 1, tab.title))
+            .collect();
+        let marks: Vec<Span<'static>> = (tabs.iter())
+            .map(|tab| match Some(tab.pane) == self.window_pane {
+                true => agents_mark(self.terms.statuses()),
+                false => agents_mark(tab.agents),
+            })
+            .collect();
+        let active = (tabs.iter())
+            .position(|tab| Some(tab.pane) == self.window_pane)
+            .unwrap_or(0);
+        let room = Rect {
+            width: area.width.saturating_sub(PLUS.width() as u16),
+            ..area
+        };
+        let (mut line, mut hits) = tab_line(&titles, &marks, active, room);
+        let plus = Rect::new(area.x + line.width() as u16, area.y, PLUS.width() as u16, 1);
+        line.spans
+            .push(Span::styled(PLUS, Style::new().fg(Color::Gray)));
+        hits.0.push((titles.len(), plus.intersection(area)));
+        frame.render_widget(Paragraph::new(line), area);
+        self.window_hits = hits;
     }
 
     /// Asks the Quantika window to do `what`, through its `quantika.lua`.
@@ -2088,6 +2273,10 @@ impl App {
         let text = |err: Box<dyn std::error::Error + Send + Sync>| err.to_string();
         match then {
             Then::Quit => self.should_quit = true,
+            // The window keeps the tabs, with their sessions saved as they change, and closes
+            // them all, this one too, once it has heard.
+            Then::QuitTabs if value.starts_with(QUIT_ALL) => self.ask_window("quit"),
+            Then::QuitTabs => self.leave(Then::Quit),
             Then::Switch(folder) => {
                 self.switch = Some(folder);
                 self.should_quit = true;
@@ -2164,6 +2353,13 @@ impl App {
                 let command = (keymap::COMMANDS.iter())
                     .find(|command| command.item() == value)
                     .ok_or("No such command")?;
+                // On the project tab clicked, which may not be this one.
+                if let (Action::Window(what), Some(pane)) = (command.action, self.menu_pane)
+                    && matches!(then, Then::Popover(Popover::ProjectTab))
+                {
+                    self.ask_window(&format!("{what} {pane}"));
+                    return Ok(());
+                }
                 self.run_command(command);
             }
         }
@@ -2261,6 +2457,22 @@ impl App {
             return;
         }
         self.needs_draw = true;
+        if let MouseEventKind::Down(button) = mouse.kind
+            && let Some(index) = self.window_hits.at(mouse.column, mouse.row)
+        {
+            return self.on_window_tab(index, button, Rect::new(mouse.column, mouse.row, 1, 1));
+        }
+        if let Some(from) = self.window_drag {
+            match mouse.kind {
+                MouseEventKind::Drag(_) => return,
+                MouseEventKind::Up(_) => {
+                    self.window_drag = None;
+                    let to = self.window_hits.at(mouse.column, mouse.row);
+                    return self.drop_window_tab(from, to);
+                }
+                _ => self.window_drag = None,
+            }
+        }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some((command, rect)) = self.footer_at(mouse.column, mouse.row)
         {
@@ -2454,12 +2666,14 @@ impl App {
             _ => usage::CLOSED,
         });
         let (explorer, monitor) = self.shown_widths();
-        self.areas = Areas::compute(
-            frame.area(),
-            self.zoom.then_some(self.focus),
-            explorer,
-            monitor,
-        );
+        let mut area = frame.area();
+        self.window_hits = TabHits::default();
+        if self.draws_window_tabs() && area.height > 2 {
+            self.draw_window_tabs(frame, Rect { height: 1, ..area });
+            area.y += 1;
+            area.height -= 1;
+        }
+        self.areas = Areas::compute(area, self.zoom.then_some(self.focus), explorer, monitor);
         let timeframe = self.timeframe.load(Ordering::Relaxed);
         for pane in Focus::ALL {
             let area = self.areas.get(pane);
@@ -2623,11 +2837,15 @@ impl App {
     /// A right-click menu's rows, each with the command it runs. Empty for other popovers.
     /// Monitor tabs are named by what they show, so their menu has no Rename.
     fn menu(&self, kind: Popover) -> Vec<(String, &'static Command)> {
-        if kind != Popover::Tab {
-            return Vec::new();
-        }
-        (TAB_MENU.iter())
-            .filter(|(label, _)| !(self.focus == Focus::Monitor && *label == "Rename"))
+        let rows = match kind {
+            Popover::Tab => &TAB_MENU,
+            Popover::ProjectTab => &PROJECT_TAB_MENU,
+            _ => return Vec::new(),
+        };
+        (rows.iter())
+            .filter(|(label, _)| {
+                !(kind == Popover::Tab && self.focus == Focus::Monitor && *label == "Rename")
+            })
             .filter_map(|&(label, name)| Some((label, keymap::named(name)?)))
             .map(|(label, command)| (keymap::row(label, command.keys), command))
             .collect()
@@ -2909,6 +3127,22 @@ fn with_name(block: Block<'static>, pane: Focus, width: u16, name: &str) -> Bloc
     block.title(Line::styled(name, Style::new().fg(Color::DarkGray)).centered())
 }
 
+/// What a project's agents are doing, for its tab, from how many wait on an answer, work, are
+/// done and failed: `?2` for two waiting, else the mark of the first of failed, working and done.
+fn agents_mark([blocked, working, done, failed]: [usize; 4]) -> Span<'static> {
+    let status = match () {
+        _ if blocked > 0 => {
+            let chip = term::mark(term::Status::Blocked);
+            return Span::styled(format!("?{blocked}"), chip.style);
+        }
+        _ if failed > 0 => term::Status::Error,
+        _ if working > 0 => term::Status::Working,
+        _ if done > 0 => term::Status::Done,
+        _ => term::Status::Idle,
+    };
+    term::mark(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2995,6 +3229,136 @@ mod tests {
             KeyModifiers::ALT | KeyModifiers::SHIFT,
         ))));
         assert_eq!(app.monitor.tabs.len(), 2, "Alt+Shift+T reopens it");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_quantika_window_s_tabs_are_on_the_top_row_with_a_menu_and_move_by_dragging() {
+        use MouseButton::{Left, Middle, Right};
+        let home = std::env::temp_dir().join(format!("quantika-app-window-{}", std::process::id()));
+        let catalog = Catalog::open(&home).unwrap();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut app = App::new(home.clone(), catalog, tx);
+        app.in_window = true;
+        app.window_pane = Some(7);
+        // Next to the test's own settings file, in a temp folder of its own.
+        let record = session::window_file(&app.config_path);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let write = |tabs: Value| {
+            let windows = json!([{"active": 0, "tabs": tabs}]);
+            fs::write(&record, windows.to_string()).unwrap();
+        };
+        write(json!([
+            {"pane": 3, "root": "/x/tides", "title": "tides", "agents": "1 0 0 0"},
+            {"pane": 7, "root": "/x/harbor", "title": "harbor"},
+            {"pane": 9, "cwd": "/x", "title": "zsh"},
+        ]));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
+        let mut top = |app: &mut App| {
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, 0)].symbol())
+                .collect::<String>()
+        };
+        app.handle(Event::Tick);
+        let row = top(&mut app);
+        assert!(
+            row.starts_with(" 1: tides ?1  2: harbor  3: zsh  + "),
+            "{row}"
+        );
+        assert!(
+            app.to_terminal
+                .contains(&theme::user_var("QUANTIKA_TABS", "1"))
+        );
+
+        let at = |app: &App, index: usize| {
+            let rect = app.window_hits.rect(index).unwrap();
+            (rect.x + 1, rect.y)
+        };
+        let mouse = |app: &mut App, kind, (column, row)| {
+            app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })));
+        };
+        let (tides, zsh, plus) = (at(&app, 0), at(&app, 2), at(&app, 3));
+        let asked = |app: &App, what: &str| {
+            app.to_terminal
+                .ends_with(&theme::user_var("QUANTIKA_DO", what))
+        };
+        app.to_terminal.clear();
+        mouse(&mut app, MouseEventKind::Down(Left), zsh);
+        mouse(&mut app, MouseEventKind::Up(Left), zsh);
+        assert!(asked(&app, "activate 9 1"), "{}", app.to_terminal);
+        mouse(&mut app, MouseEventKind::Down(Middle), zsh);
+        assert!(asked(&app, "close 9 2"));
+        mouse(&mut app, MouseEventKind::Down(Left), plus);
+        assert!(asked(&app, "tab 3"));
+
+        // Its menu acts on the tab clicked, not on this one.
+        mouse(&mut app, MouseEventKind::Down(Right), tides);
+        let Some(Modal::Pick { items, title, .. }) = &app.modal else {
+            panic!("the tab's menu opens");
+        };
+        assert_eq!(title, "1: tides");
+        let rows: Vec<&str> = (items.iter())
+            .map(|item| item.split("  ").next().unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "New project tab",
+                "Reopen the tab closed last",
+                "Duplicate",
+                "Rename",
+                "Close"
+            ]
+        );
+        let key = |code| Event::Input(TermEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        app.handle(key(KeyCode::Down));
+        app.handle(key(KeyCode::Down));
+        app.handle(key(KeyCode::Enter));
+        assert!(app.modal.is_none());
+        assert!(asked(&app, "duplicate 3 4"));
+
+        // Dragged onto another tab, it takes its place, at once.
+        mouse(&mut app, MouseEventKind::Down(Left), tides);
+        mouse(&mut app, MouseEventKind::Drag(Left), zsh);
+        mouse(&mut app, MouseEventKind::Up(Left), zsh);
+        assert!(asked(&app, "move 3 2 5"));
+        let row = top(&mut app);
+        assert!(row.starts_with(" 1: harbor  2: zsh  3: tides ?1 "), "{row}");
+
+        // Ctrl+Q asks whether to quit this tab or all of them.
+        app.handle(Event::Input(TermEvent::Key(KeyEvent::new(
+            KeyCode::Char('q'),
+            KeyModifiers::CONTROL,
+        ))));
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("Ctrl+Q asks");
+        };
+        assert_eq!(
+            items[1],
+            format!("{QUIT_ALL}3 tabs, to reopen them next time")
+        );
+        app.handle(key(KeyCode::Down));
+        app.handle(key(KeyCode::Enter));
+        assert!(asked(&app, "quit 6"));
+
+        // Alone in the window, it leaves the tabs to the window's own tab bar.
+        app.to_terminal.clear();
+        write(json!([{"pane": 7, "root": "/x/harbor", "title": "harbor"}]));
+        app.window_read = None;
+        app.handle(Event::Tick);
+        assert!(!top(&mut app).contains("1: harbor"));
+        assert!(
+            app.to_terminal
+                .contains(&theme::user_var("QUANTIKA_TABS", ""))
+        );
         std::fs::remove_dir_all(&home).unwrap();
     }
 

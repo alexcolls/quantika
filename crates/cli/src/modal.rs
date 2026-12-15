@@ -37,6 +37,8 @@ pub enum Then {
     /// The Terminal pane's tab with this number, by name.
     RenameTab(u64),
     Quit,
+    /// In the Quantika window with other tabs: quit this one, or all of them.
+    QuitTabs,
     /// Reopen Quantika in another folder, or on the welcome with `None`.
     Switch(Option<PathBuf>),
     /// A symbol for the watchlist.

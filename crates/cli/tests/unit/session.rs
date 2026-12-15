@@ -39,3 +39,61 @@ fn recent_lists_existing_projects_last_worked_in_first() {
     assert!(!nowhere(&dir));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A settings file in a folder of its own, for the window's record next to it.
+fn config_in(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("quantika-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir.join("config.json")
+}
+
+#[test]
+fn other_tabs_are_the_window_record_but_this_pane() {
+    let config = config_in("session-window");
+    assert_eq!(other_tabs(&config, 1), 0, "no record yet");
+    fs::write(window_file(&config), "[").unwrap();
+    assert_eq!(other_tabs(&config, 1), 0, "a broken one");
+
+    // As quantika.lua writes it: two windows, a project tab, a shell's and another project's.
+    let record = json!([
+        {"active": 1, "tabs": [
+            {"pane": 1, "root": "/code/app"},
+            {"pane": 2, "root": "/code/site"},
+        ]},
+        {"active": 0, "tabs": [{"pane": 5, "cwd": "/home"}]},
+    ]);
+    fs::write(window_file(&config), record.to_string()).unwrap();
+    assert_eq!(other_tabs(&config, 1), 2);
+    assert_eq!(other_tabs(&config, 9), 3, "a pane it hasn't recorded yet");
+}
+
+#[test]
+fn window_tabs_are_those_of_the_window_with_this_pane_each_with_its_title() {
+    let config = config_in("session-window-tabs");
+    assert!(window_tabs(&config, 1).is_empty(), "no record yet");
+    // Titles as its tab shows them, or else from the folder: an older record has none.
+    let record = json!([
+        {"active": 0, "tabs": [{"pane": 9, "cwd": "/elsewhere", "title": "zsh"}]},
+        {"active": 1, "tabs": [
+            {"pane": 1, "root": "/code/app", "agents": "2 1 0 0"},
+            {"pane": 2, "welcome": true, "title": "Quantika"},
+            {"pane": 3, "cwd": "/home/me", "title": "api"},
+        ]},
+    ]);
+    fs::write(window_file(&config), record.to_string()).unwrap();
+    let tab = |pane, title: &str, agents| WindowTab {
+        pane,
+        title: title.to_owned(),
+        agents,
+    };
+    assert_eq!(
+        window_tabs(&config, 3),
+        [
+            tab(1, "app", [2, 1, 0, 0]),
+            tab(2, "Quantika", [0; 4]),
+            tab(3, "api", [0; 4]),
+        ]
+    );
+    assert!(window_tabs(&config, 4).is_empty(), "a pane in none of them");
+}
