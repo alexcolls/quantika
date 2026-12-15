@@ -51,6 +51,14 @@ fn a_spec_goes_into_its_fields_and_comes_back_as_the_same_words() {
         )
     );
     assert!(commands::parse_spec(&made).is_ok());
+    // Neither --paper nor --mainnet: the venue's test account.
+    let test = Form::new(Kind::Live, "sma_cross --symbols binance:BTCUSDT");
+    let mode = test.fields.iter().find(|field| field.part == Part::Mode);
+    assert_eq!(mode.map(Field::value), Some("Test account"));
+    assert_eq!(
+        test.words(),
+        words("sma_cross --symbols binance:BTCUSDT --interval 1m")
+    );
     let live = Form::new(Kind::Live, "sma_cross --symbols binance:BTCUSDT --paper");
     assert!(!live.more);
     assert_eq!(

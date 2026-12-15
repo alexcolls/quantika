@@ -34,7 +34,8 @@ enum Part {
     Switch(&'static str),
     /// `name=value`, unless it's the default.
     Param(&'static str, f64),
-    /// A live run's `--paper` or `--mainnet`, or neither, for the testnet.
+    /// A live run's `--paper` or `--mainnet`, or neither, for the venue's test account: a
+    /// testnet, or a paper or practice account.
     Mode,
     /// Any other words, as typed.
     Rest,
@@ -153,7 +154,7 @@ impl Form {
             interval,
         ];
         if kind == Kind::Live {
-            let modes = vec!["Testnet", "Paper", "Mainnet"];
+            let modes = vec!["Test account", "Paper", "Mainnet"];
             fields.push(Field::choice("Mode", Part::Mode, modes));
         }
         fields.push(Field::text("From", Part::Option("--from"), "YYYY-MM-DD"));
