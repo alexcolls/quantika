@@ -100,6 +100,31 @@ pub const BRANCH: Color = Color::LightMagenta;
 /// Work in progress and messages.
 pub const NOTE: Color = Color::Yellow;
 
+/// `color` as the themes' palette has it, for pixels, which can't ask the terminal.
+pub fn pixel(color: Color) -> [u8; 3] {
+    let index = match color {
+        Color::Rgb(r, g, b) => return [r, g, b],
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+        _ => 7,
+    };
+    let byte = |at: usize| u8::from_str_radix(&PALETTE[index][at..at + 2], 16).unwrap_or(0);
+    [byte(1), byte(3), byte(5)]
+}
+
 static ACCENT: AtomicUsize = AtomicUsize::new(0);
 
 /// The color quantika-cli highlights the focused pane and the selection with.

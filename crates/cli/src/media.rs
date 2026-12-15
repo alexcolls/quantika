@@ -28,12 +28,13 @@ pub fn pixels() -> bool {
 }
 
 /// A cell's size in pixels, as the terminal says now. The answer asked for at startup can come
-/// before the window has its font, and a font size change makes it stale.
+/// before the window has its font, and a font size change makes it stale. Half blocks show two
+/// pixels a cell, one over the other, so pictures for them are drawn that small.
 pub fn cell_size() -> (u16, u16) {
-    let asked = picker().font_size();
-    if cfg!(test) {
-        return (asked.width, asked.height);
+    if !pixels() {
+        return (1, 2);
     }
+    let asked = picker().font_size();
     match crossterm::terminal::window_size() {
         Ok(size) if size.columns > 0 && size.rows > 0 && size.width >= size.columns => {
             (size.width / size.columns, size.height / size.rows)
