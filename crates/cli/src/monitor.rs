@@ -131,6 +131,10 @@ pub struct Monitor {
     live_conn: Option<UnixStream>,
     /// The next live run, as `quantika-cli live` takes it.
     pub live_spec: String,
+    /// The tab a press on the tab row picked up, to drop on another.
+    dragging: Option<usize>,
+    /// The tabs that closed, the last last, for Alt+Shift+T.
+    closed: Vec<Tab>,
     /// The OANDA account tabs', practice's and live's.
     oanda: [View; 2],
 }
@@ -236,14 +240,42 @@ impl Monitor {
             self.tabs.remove(at);
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
         }
+        self.closed.retain(|tab| *tab != Tab::Run(id));
         self.run = None;
     }
 
     pub fn close_tab(&mut self) {
         if self.active < self.tabs.len() {
-            self.tabs.remove(self.active);
+            self.closed.push(self.tabs.remove(self.active));
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
         }
+    }
+
+    /// Alt+Shift+T: opens again the tab that closed last. Returns whether there was one.
+    pub fn reopen(&mut self) -> bool {
+        let tab = self.closed.pop();
+        tab.map(|tab| self.open(tab)).is_some()
+    }
+
+    /// Alt+Shift+D: a copy of the active chart beside it, to see it at another timeframe.
+    /// Returns whether the active tab is a chart, the only kind that has copies.
+    pub fn duplicate(&mut self) -> bool {
+        let Some(tab @ Tab::Chart { .. }) = self.tabs.get(self.active).cloned() else {
+            return false;
+        };
+        self.active += 1;
+        self.tabs.insert(self.active, tab);
+        true
+    }
+
+    /// The active tab's title, as its tab shows it.
+    pub fn title(&self) -> Option<String> {
+        (self.tabs.get(self.active)).map(|tab| tab.title(self.active))
+    }
+
+    /// The tab at `column`, `row` in the last draw.
+    pub fn tab_at(&self, column: u16, row: u16) -> Option<usize> {
+        (self.hits.at(column, row)).filter(|&tab| tab < self.tabs.len())
     }
 
     pub fn cycle(&mut self, delta: isize) {
@@ -462,12 +494,25 @@ impl Monitor {
         Cmd::None
     }
 
-    /// A click on a tab, an action or a timeframe.
+    /// A click on a tab, an action or a timeframe. A tab dropped on another moves there.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> Cmd {
-        if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-            return Cmd::None;
+        let tab = self.tab_at(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let (Some(from), Some(to)) = (self.dragging.take(), tab)
+                    && from != to
+                    && from < self.tabs.len()
+                {
+                    let moved = self.tabs.remove(from);
+                    self.tabs.insert(to, moved);
+                    self.active = to;
+                }
+                return Cmd::None;
+            }
+            MouseEventKind::Down(MouseButton::Left) => self.dragging = tab,
+            _ => return Cmd::None,
         }
-        if let Some(tab) = self.hits.at(mouse.column, mouse.row) {
+        if let Some(tab) = tab {
             self.show(tab);
         } else if let Some(index) = self.actions.at(mouse.column, mouse.row) {
             return match self.actions().get(index) {
@@ -1060,6 +1105,42 @@ mod tests {
         monitor.open_chart("SPY", None);
         assert!(screen(&mut monitor).contains("c Line"));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn tabs_drop_where_dragged_and_closed_ones_come_back() {
+        let mut monitor = Monitor::default();
+        monitor.open_chart("SPY", None);
+        monitor.open_run(3);
+        monitor.open_chart("QQQ", None);
+        monitor.hits = TabHits(
+            (0..3)
+                .map(|i| (i, Rect::new(i as u16 * 10, 0, 9, 1)))
+                .collect(),
+        );
+        let mouse = |kind, column| MouseEvent {
+            kind,
+            column,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        monitor.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 25));
+        monitor.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 12));
+        monitor.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 2));
+        assert_eq!((monitor.tabs.len(), monitor.active), (3, 0));
+        assert!(matches!(&monitor.tabs[0], Tab::Chart { symbol, .. } if symbol == "QQQ"));
+
+        assert!(monitor.duplicate(), "a chart has copies");
+        assert_eq!((monitor.tabs.len(), monitor.active), (4, 1));
+        monitor.active = 3;
+        assert!(!monitor.duplicate(), "a run hasn't");
+        monitor.close_tab();
+        monitor.forget_run(4);
+        assert!(monitor.reopen());
+        assert_eq!(monitor.tabs[monitor.active], Tab::Run(3));
+        monitor.close_tab();
+        monitor.forget_run(3);
+        assert!(!monitor.reopen(), "a deleted run's tab doesn't come back");
     }
 
     #[test]

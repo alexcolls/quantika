@@ -125,6 +125,9 @@ quantika                                                     # the same, in a wi
 - **Monitor**: candlestick charts from 1-minute bars to weekly, backtest runs with their metrics,
   equity and drawdown, and the live run's account, positions and log.
 
+Right-click a Terminal or Monitor tab for its menu: a new tab, reopen the tab closed last
+(`Alt+Shift+T`), duplicate (`Alt+Shift+D`), rename (`Alt+Shift+R`) or close. Drag a tab to move it.
+
 The footer is the app's menu: Project, Keys, Runs (new backtest, live run, every past run),
 Claude (the model and effort new tabs start with), Skills, Layout and Theme, then the project's
 git branch and changes. `F1` lists every command and its keys. `quantika` is the same app in a WezTerm window of its own, a project per tab.

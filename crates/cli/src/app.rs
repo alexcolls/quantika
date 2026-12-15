@@ -80,6 +80,14 @@ const SHELL: &str = "Switch from a shell: cd, then Ctrl+O";
 const REVEAL_ROOT: &str = "Open the project in the file manager";
 const COPY_ROOT: &str = "Copy the project's path";
 /// The Runs popover's first row. The others start with their run's `#id`.
+/// The right-click menu of a Terminal or Monitor tab: each row's label, and the command it runs.
+const TAB_MENU: [(&str, &str); 5] = [
+    ("New tab", "New tab in the focused pane"),
+    ("Reopen the tab closed last", "Reopen the tab closed last"),
+    ("Duplicate", "Duplicate the focused tab"),
+    ("Rename", "Rename the focused tab"),
+    ("Close", "Close the focused tab"),
+];
 const NEW_BACKTEST: &str = "New backtest…";
 /// The Runs popover's second row: the Live tab.
 const LIVE_RUN: &str = "Live run…";
@@ -719,6 +727,19 @@ impl App {
                 (
                     title.to_owned(),
                     self.skills.rebuild(&self.terms.programs()),
+                )
+            }
+            Popover::Tab => {
+                let title = match self.focus {
+                    Focus::Monitor => self.monitor.title(),
+                    _ => (self.terms.programs().into_iter())
+                        .find(|tab| tab.active)
+                        .map(|tab| tab.title),
+                };
+                let title = title.unwrap_or_else(|| format!("{} tab", self.focus.title().trim()));
+                (
+                    title,
+                    self.menu(kind).into_iter().map(|(row, _)| row).collect(),
                 )
             }
             Popover::Actions => {
@@ -1557,13 +1578,16 @@ impl App {
             self.leave(Then::Quit);
             return true;
         }
-        // Alt+Shift+←/→ moves the focused pane's border, or the Terminal's on that side.
         if key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT {
             let step = match key.code {
                 KeyCode::Left => -2,
                 KeyCode::Right => 2,
+                KeyCode::Char('t' | 'T') => return self.reopen_tab(),
+                KeyCode::Char('d' | 'D') => return self.duplicate_tab(),
+                KeyCode::Char('r' | 'R') => return self.rename_tab(),
                 _ => return false,
             };
+            // Alt+Shift+←/→ moves the focused pane's border, or the Terminal's on that side.
             let border = match (self.focus, step < 0) {
                 (Focus::Terminal, true) => Focus::Explorer,
                 (Focus::Terminal, false) => Focus::Monitor,
@@ -1617,6 +1641,65 @@ impl App {
             Focus::Monitor => self.monitor_cmd(monitor::Cmd::NewChart),
             Focus::Explorer => {}
         }
+    }
+
+    /// Alt+Shift+T: opens again the focused pane's tab that closed last. Returns that it took
+    /// the key, as the next two do.
+    fn reopen_tab(&mut self) -> bool {
+        let reopened = match self.focus {
+            Focus::Terminal => self.terms.reopen(),
+            Focus::Monitor => Ok(self.monitor.reopen()),
+            Focus::Explorer => return true,
+        };
+        match reopened {
+            Ok(true) => {}
+            Ok(false) => self.message = Some("No closed tab to reopen".to_owned()),
+            Err(err) => self.message = Some(err),
+        }
+        true
+    }
+
+    /// Alt+Shift+D: a new tab like the focused one: the same program, or the same chart.
+    fn duplicate_tab(&mut self) -> bool {
+        match self.focus {
+            Focus::Terminal => {
+                if let Err(err) = self.terms.duplicate() {
+                    self.message = Some(err);
+                }
+            }
+            Focus::Monitor if !self.monitor.duplicate() => {
+                self.message = Some("Only a chart's tab can be duplicated".to_owned());
+            }
+            Focus::Monitor | Focus::Explorer => {}
+        }
+        true
+    }
+
+    /// Alt+Shift+R: names the focused Terminal tab, in place of its program's title.
+    fn rename_tab(&mut self) -> bool {
+        match self.focus {
+            Focus::Terminal => {
+                let active = self.terms.programs().into_iter().find(|tab| tab.active);
+                match active {
+                    Some(tab) => self.ask_tab_name(tab.number),
+                    None => self.message = Some("Pick what the tab runs first".to_owned()),
+                }
+            }
+            Focus::Monitor => {
+                self.message = Some("Monitor tabs are named by what they show".to_owned());
+            }
+            Focus::Explorer => {}
+        }
+        true
+    }
+
+    /// Asks the new name of the Terminal tab with this number, which is the active one.
+    fn ask_tab_name(&mut self, number: u64) {
+        let name = self.terms.name(number).unwrap_or_default();
+        // By its place, as its title shows it.
+        let place = self.terms.active + 1;
+        let title = format!("Rename tab {place} to (empty for its program's title)");
+        self.modal = Some(Modal::input(title, &name, Then::RenameTab(number)));
     }
 
     fn close_tab(&mut self) {
@@ -1818,9 +1901,16 @@ impl App {
             }
             return;
         }
-        let Some(choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
+        let Some(mut choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
             return;
         };
+        // A right-click menu's rows are shorter than the commands they run.
+        if let Then::Popover(kind) = then
+            && let Some((_, command)) =
+                (self.menu(*kind).into_iter()).find(|(row, _)| *row == choice)
+        {
+            choice = command.item();
+        }
         if matches!(then, Then::Popover(_))
             && !(keymap::COMMANDS.iter()).any(|command| command.item() == choice)
         {
@@ -2142,6 +2232,20 @@ impl App {
             return;
         }
         let under = self.areas.pane_at(mouse.column, mouse.row);
+        // A right-click on a Terminal or Monitor tab shows it, and opens its menu.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Right)
+            && let Some(pane) = under
+            && let Some(index) = match pane {
+                Focus::Terminal => self.terms.tab_at(mouse.column, mouse.row),
+                Focus::Monitor => self.monitor.tab_at(mouse.column, mouse.row),
+                Focus::Explorer => None,
+            }
+        {
+            self.set_focus(pane);
+            self.show_tab(index);
+            self.anchor = Some(Rect::new(mouse.column, mouse.row, 1, 1));
+            return self.open_popover(Popover::Tab);
+        }
         self.track_selection(mouse, under);
         let target = match mouse.kind {
             MouseEventKind::Down(_) => {
@@ -2160,12 +2264,8 @@ impl App {
             }
             Some(Focus::Terminal) => {
                 match self.terms.on_mouse(mouse) {
-                    Ok(Some(number)) => {
-                        let name = self.terms.name(number).unwrap_or_default();
-                        let title =
-                            format!("Rename tab {number} to (empty for its program's title)");
-                        self.modal = Some(Modal::input(title, &name, Then::RenameTab(number)));
-                    }
+                    // The double click made it active.
+                    Ok(Some(number)) => self.ask_tab_name(number),
                     Ok(None) => {}
                     Err(err) => self.message = Some(err),
                 }
@@ -2464,6 +2564,19 @@ impl App {
         frame.render_widget(Paragraph::new(Line::from(line)), info_area);
     }
 
+    /// A right-click menu's rows, each with the command it runs. Empty for other popovers.
+    /// Monitor tabs are named by what they show, so their menu has no Rename.
+    fn menu(&self, kind: Popover) -> Vec<(String, &'static Command)> {
+        if kind != Popover::Tab {
+            return Vec::new();
+        }
+        (TAB_MENU.iter())
+            .filter(|(label, _)| !(self.focus == Focus::Monitor && *label == "Rename"))
+            .filter_map(|&(label, name)| Some((label, keymap::named(name)?)))
+            .map(|(label, command)| (keymap::row(label, command.keys), command))
+            .collect()
+    }
+
     /// Checks the project's git status on a worker thread, one check at a time.
     fn check_git(&mut self) {
         if std::mem::replace(&mut self.git_running, true) {
@@ -2682,6 +2795,69 @@ mod tests {
             "last",
             "no tabs is one stop"
         );
+    }
+
+    #[test]
+    fn a_right_click_on_a_monitor_tab_opens_its_menu_which_runs_its_commands() {
+        let home = std::env::temp_dir().join(format!("quantika-app-menu-{}", std::process::id()));
+        let catalog = Catalog::open(&home).unwrap();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        let mut app = App::new(home.clone(), catalog, tx);
+        app.monitor.open_chart("SPY", None);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        // The first tab, inside the Monitor's border.
+        let pane = app.areas.get(Focus::Monitor);
+        let tab = Rect::new(pane.x + 1, pane.y + 1, 1, 1);
+        assert_eq!(app.monitor.tab_at(tab.x + 1, tab.y), Some(0));
+        let click = |kind| {
+            Event::Input(TermEvent::Mouse(MouseEvent {
+                kind,
+                column: tab.x + 1,
+                row: tab.y,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        app.handle(click(MouseEventKind::Down(MouseButton::Right)));
+        assert_eq!(app.focus, Focus::Monitor);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("the tab's menu opens");
+        };
+        let rows: Vec<&str> = items
+            .iter()
+            .map(|item| item.split("  ").next().unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "New tab",
+                "Reopen the tab closed last",
+                "Duplicate",
+                "Close"
+            ],
+            "no Rename for a Monitor tab"
+        );
+        // Duplicate, then close the copy and bring it back.
+        let key = |code| Event::Input(TermEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        app.handle(key(KeyCode::Down));
+        app.handle(key(KeyCode::Down));
+        app.handle(key(KeyCode::Enter));
+        assert_eq!((app.monitor.tabs.len(), app.monitor.active), (2, 1));
+        // The copy at a shorter timeframe, as a copy is for. One just like an open tab
+        // reopens as that tab.
+        app.handle(key(KeyCode::Char('[')));
+        app.handle(Event::Input(TermEvent::Key(KeyEvent::new(
+            KeyCode::Char('w'),
+            KeyModifiers::ALT,
+        ))));
+        assert_eq!(app.monitor.tabs.len(), 1);
+        app.handle(Event::Input(TermEvent::Key(KeyEvent::new(
+            KeyCode::Char('T'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ))));
+        assert_eq!(app.monitor.tabs.len(), 2, "Alt+Shift+T reopens it");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

@@ -850,6 +850,9 @@ pub struct Terminals {
     /// The model and effort new Claude tabs start with.
     pub model: String,
     pub effort: String,
+    /// The tabs that closed, the last last, for Alt+Shift+T: each as a session saves it, and a
+    /// terminal's folder when it could still be read.
+    closed: Vec<(Saved, Option<PathBuf>)>,
 }
 
 impl Terminals {
@@ -872,6 +875,7 @@ impl Terminals {
             resume_last: Vec::new(),
             model: crate::claude::DEFAULT.0.to_owned(),
             effort: crate::claude::DEFAULT.1.to_owned(),
+            closed: Vec::new(),
         }
     }
 
@@ -1054,10 +1058,58 @@ impl Terminals {
 
     pub fn close_tab(&mut self) {
         if self.active < self.tabs.len() {
-            self.tabs.remove(self.active);
+            if let Tab::Run(term) = self.tabs.remove(self.active) {
+                let cwd = (term.kind == Kind::Shell).then(|| term.cwd()).flatten();
+                self.keep_closed(&term, cwd);
+            }
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             self.scroll_mode = false;
         }
+    }
+
+    fn keep_closed(&mut self, term: &Term, cwd: Option<PathBuf>) {
+        let saved = (term.kind, term.session.clone(), term.name.clone());
+        self.closed.push((saved, cwd));
+    }
+
+    /// Alt+Shift+T: opens again the tab that closed last, with its name. A Claude tab resumes
+    /// its conversation, and a terminal starts in its folder. Returns whether there was one,
+    /// or why it couldn't start.
+    pub fn reopen(&mut self) -> Result<bool, String> {
+        let Some(((kind, session, name), cwd)) = self.closed.pop() else {
+            return Ok(false);
+        };
+        let term = match cwd.filter(|dir| dir.is_dir()) {
+            Some(dir) => self.shell_in(&dir),
+            None => self.start(kind, self.next_number, None, session),
+        };
+        let mut term = term.map_err(|err| format!("Can't start {}: {err}", kind.label()))?;
+        term.name = name;
+        self.push(term);
+        Ok(true)
+    }
+
+    /// Alt+Shift+D: a new tab like the active one, as Windows Terminal duplicates one: the same
+    /// program, a terminal in the same folder, a Claude tab with a new conversation.
+    pub fn duplicate(&mut self) -> Result<(), String> {
+        let (kind, cwd) = match self.tabs.get(self.active) {
+            Some(Tab::Run(term)) => (term.kind, term.cwd()),
+            Some(Tab::Menu { .. }) => {
+                self.new_menu();
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        match (kind, cwd) {
+            (Kind::Shell, Some(dir)) => self.shell_in(&dir).map(|term| self.push(term)),
+            _ => self.new_tab(kind, None),
+        }
+        .map_err(|err| format!("Can't start {}: {err}", kind.label()))
+    }
+
+    /// The tab at `column`, `row` in the last draw.
+    pub fn tab_at(&self, column: u16, row: u16) -> Option<usize> {
+        (self.hits.at(column, row)).filter(|&tab| tab < self.tabs.len())
     }
 
     pub fn cycle(&mut self, delta: isize) {
@@ -1087,7 +1139,9 @@ impl Terminals {
     pub fn on_exit(&mut self, id: u64) {
         if let Some((index, term)) = self.running(id) {
             term.reap();
-            self.tabs.remove(index);
+            if let Tab::Run(term) = self.tabs.remove(index) {
+                self.keep_closed(&term, None);
+            }
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             self.scroll_mode = false;
         }

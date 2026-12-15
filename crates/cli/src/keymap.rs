@@ -41,13 +41,15 @@ pub enum Popover {
     Theme,
     /// The actions of the Explorer's tab that don't fit its row, behind its ….
     Actions,
+    /// The right-click menu of a Terminal or Monitor tab.
+    Tab,
 }
 
 impl Popover {
     /// Whether its rows end in the keys that do the same, drawn as keycaps.
     pub fn shows_keys(self) -> bool {
         use Popover::*;
-        matches!(self, Project | Keys | Claude | Layout | Actions)
+        matches!(self, Project | Keys | Claude | Layout | Actions | Tab)
     }
 }
 
@@ -162,6 +164,24 @@ pub const COMMANDS: &[Command] = &[
         "Alt+T",
         Here,
         &[(Char('t'), ALT)],
+    ),
+    keys(
+        "Reopen the tab closed last",
+        "Alt+Shift+T",
+        Here,
+        &[(Char('T'), ALT.union(SHIFT))],
+    ),
+    keys(
+        "Duplicate the focused tab",
+        "Alt+Shift+D",
+        Here,
+        &[(Char('D'), ALT.union(SHIFT))],
+    ),
+    keys(
+        "Rename the focused tab",
+        "Alt+Shift+R",
+        Here,
+        &[(Char('R'), ALT.union(SHIFT))],
     ),
     keys("Close the focused tab", "Alt+W", Here, &[(Char('w'), ALT)]),
     keys(
