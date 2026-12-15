@@ -4,6 +4,18 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.12.0](https://github.com/nexow-ai/quantika/compare/v0.11.0...v0.12.0) (2026-12-15)
+
+### Features
+
+* **cli:** fetch, chart and trade ibkr: symbols ([a0651e3](https://github.com/nexow-ai/quantika/commit/a0651e34b66a95c8f0d223e6e1680a89807137fd))
+* **data:** fetch and poll US stock bars from Interactive Brokers ([4e97637](https://github.com/nexow-ai/quantika/commit/4e9763793fa16c0511786c721e52f43143b4b81c))
+* **exec:** trade US stocks through Interactive Brokers ([5f5702e](https://github.com/nexow-ai/quantika/commit/5f5702e5344ffebfd037d55d78e8eb9e3f262029))
+
+### Code Refactoring
+
+* **data:** share the bar poll schedule between feeds ([8655f0c](https://github.com/nexow-ai/quantika/commit/8655f0ceaee3fa3a852addf4ca95cfa6389fda64))
+
 ## [0.11.0](https://github.com/nexow-ai/quantika/compare/v0.10.0...v0.11.0) (2026-12-15)
 
 ### Features
