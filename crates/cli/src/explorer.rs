@@ -39,7 +39,12 @@ const VENUE_ROWS: [(&str, &str, &str, bool); 7] = [
         "bars, live feed, orders",
         true,
     ),
-    ("Alpaca", "", "planned", false),
+    (
+        "Alpaca US stocks",
+        "alpaca",
+        "bars, live feed, orders",
+        true,
+    ),
     ("Oanda", "", "planned", false),
     ("IBKR", "", "planned", false),
 ];

@@ -1337,7 +1337,7 @@ impl App {
             }
             Cmd::Fetch(symbol, interval) => self.fetch(symbol, interval, None),
             Cmd::AskFetch => {
-                let title = "Fetch SYMBOL [interval] [from YYYY-MM-DD]: SPY 1d, binance:BTCUSDT 1m, hyperliquid:BTC 1h";
+                let title = "Fetch SYMBOL [interval] [from YYYY-MM-DD]: SPY 1d, binance:BTCUSDT 1m, hyperliquid:BTC 1h, alpaca:SPY 5m";
                 self.modal = Some(Modal::input(title, "", Then::Fetch));
             }
             Cmd::Refresh => {
@@ -1356,7 +1356,7 @@ impl App {
         match cmd {
             Cmd::None => {}
             Cmd::NewChart => {
-                let title = "Chart a symbol: SPY, BTC-USD, binance:BTCUSDT, binance-usdm:ETHUSDT, hyperliquid:BTC";
+                let title = "Chart a symbol: SPY, BTC-USD, binance:BTCUSDT, binance-usdm:ETHUSDT, hyperliquid:BTC, alpaca:SPY";
                 self.modal = Some(Modal::input(title, "", Then::Chart));
             }
             Cmd::EditRun(id) => {
