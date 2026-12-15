@@ -4,6 +4,60 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.13.0](https://github.com/nexow-ai/quantika/compare/v0.12.0...v0.13.0) (2026-12-15)
+
+### Features
+
+* **app:** ask for backtests and live runs with the form, not a command line ([1bf5eae](https://github.com/nexow-ai/quantika/commit/1bf5eaebf6b6a3e26642a2d43f1fd2a061c75be7))
+* **chart:** draw lines over time, filled toward zero, with fills marked ([5660bed](https://github.com/nexow-ai/quantika/commit/5660bed61a53bf1dd08c6fa5e91a648254afcba7))
+* **cli:** add a form for a backtest's or a live run's command line ([e00de0c](https://github.com/nexow-ai/quantika/commit/e00de0cc333836e986991c651bda1d929d65f0f6))
+* **cli:** copy the Terminal pane's highlight with Ctrl+C ([3ca04db](https://github.com/nexow-ai/quantika/commit/3ca04db6807c43f60952a43c69089a32d61924d9))
+* **cli:** draw the Quantika window's project tabs on the top row, with a menu and dragging ([a0e027b](https://github.com/nexow-ai/quantika/commit/a0e027b989cc3430aaac9c2d9034d2793bab3025))
+* **desktop:** draw themes the window lacks, and their gradients, in the Quantika window ([083a683](https://github.com/nexow-ai/quantika/commit/083a683fab14bde30c976d7bc36293241602d884))
+* **desktop:** keep and reopen the window's tabs, and let quantika-cli draw them ([b156f78](https://github.com/nexow-ai/quantika/commit/b156f7854e1a41dd03275908b08efb399a4aafc3))
+* **footer:** show the project's git branch and changes ([3c45afd](https://github.com/nexow-ai/quantika/commit/3c45afda1ca2a601c1039f45455556d590230c78))
+* **monitor:** draw charts in pixels, with volume, a cursor, zoom and scrolling ([3a808b1](https://github.com/nexow-ai/quantika/commit/3a808b16f6845f8dae8468b6befd7a52187f66d6))
+* **monitor:** give the Monitor a row of actions like the Explorer's ([0fb81a6](https://github.com/nexow-ai/quantika/commit/0fb81a65f4388dca635f2ff33458d207b9e09fc6))
+* **monitor:** show a run's results in pixels, and every run in a table to compare ([5301532](https://github.com/nexow-ai/quantika/commit/53015328cb88459496c79d783593d7d36d30047b))
+* **popovers:** show each row's keys as a keycap ([a6d0277](https://github.com/nexow-ai/quantika/commit/a6d0277b2b027548475a57405dffd064d5385d49))
+* **stats:** add a Stats popover of the data on disk, the machine and Quantika's use ([a9b1bf8](https://github.com/nexow-ai/quantika/commit/a9b1bf8dd3fbcad8df7ca44754ee6dd78c42e8af))
+* **tabs:** give Terminal and Monitor tabs a right-click menu, and drag Monitor tabs ([1441061](https://github.com/nexow-ai/quantika/commit/144106107c18bb9424c342504094aa6ad92ce235))
+* **terminal:** show the git branch after the directory in shell prompts ([454a78f](https://github.com/nexow-ai/quantika/commit/454a78f59db51c818e01f2f410c0d5db2aba2e79))
+* **terminal:** show what each tab's agent is doing on its tab ([2c827f1](https://github.com/nexow-ai/quantika/commit/2c827f1d65b19620336a05f7ea90bdef3b961fd6))
+* **theme:** add kalipso's ten new themes and gradients, and wear Quantika Steel by default ([21293cd](https://github.com/nexow-ai/quantika/commit/21293cda13f7f003a6006f1ad7fdfed5994a140a)), closes [#151A21](https://github.com/nexow-ai/quantika/issues/151A21) [#07090C](https://github.com/nexow-ai/quantika/issues/07090C)
+* **welcome:** draw the Quantika logo in pixels on the welcome ([2761c92](https://github.com/nexow-ai/quantika/commit/2761c922212b04303a5ca5afa2e2132c796511bd))
+
+### Bug Fixes
+
+* **form:** call a live run's default mode Test account, not Testnet ([9bf75f7](https://github.com/nexow-ai/quantika/commit/9bf75f75e40aab87c92264e3f00ffa34b5f0ed95))
+* **form:** call the --paper mode Simulator, not Paper ([be3739b](https://github.com/nexow-ai/quantika/commit/be3739b2c6a60fd2e4a15ed155dcf49aa0e5a2fc))
+* **keymap:** send ] and [ for F1's next and previous timeframe ([2340dec](https://github.com/nexow-ai/quantika/commit/2340dec9c96f3fa3f2ef0ca8520f3cacb6471fe5))
+* **term:** delete words with Ctrl+Backspace and Ctrl+Delete ([5b21afe](https://github.com/nexow-ai/quantika/commit/5b21afe68104285056a40d47971e3b1cd2961b3a))
+* **term:** draw the empty Terminal pane's hint in a readable gray ([23083aa](https://github.com/nexow-ai/quantika/commit/23083aa30c11c02a80838a23a1c07dbeea44b418))
+* **theme:** wear Quantika Steel on the welcome too until another theme is picked ([0242624](https://github.com/nexow-ai/quantika/commit/0242624912ea885aae2f6c6b954783419e7393b7))
+
+### Code Refactoring
+
+* **theme:** give the palette's colors as RGB for pixels ([6cc0d6f](https://github.com/nexow-ai/quantika/commit/6cc0d6fd64367f7ecbf26ac612e1a321aa9d38ce))
+
+### Build System
+
+* require Rust 1.90, which ratatui-image's sixel encoder needs ([1909b3c](https://github.com/nexow-ai/quantika/commit/1909b3c30b6c0fae7681a8f1bb24ec0718fb0caf))
+
+### Chores
+
+* **merge:** bring in main, with the OANDA and IBKR venues ([64f8cf3](https://github.com/nexow-ai/quantika/commit/64f8cf35645a2b945d3bc297edf9d329c485bf53))
+* **merge:** bring in main, with the OANDA and IBKR venues ([1108470](https://github.com/nexow-ai/quantika/commit/1108470155ff60a1d31360f834d26cdfa84c7c2c))
+* **merge:** bring in main, with the OANDA and IBKR venues ([b57d52a](https://github.com/nexow-ai/quantika/commit/b57d52a0e6f37f4ac56fca72411dc167a7ae529d))
+* **merge:** bring in main, with the OANDA and IBKR venues ([b30caed](https://github.com/nexow-ai/quantika/commit/b30caed075c91de60799bb6179bf25ab5b522f4e))
+* **merge:** bring in main, with the OANDA and IBKR venues ([75f6d8b](https://github.com/nexow-ai/quantika/commit/75f6d8baeb0800a81594c150e97ad8e643e4789a))
+* **merge:** bring in main, with the OANDA and IBKR venues ([68bd4e1](https://github.com/nexow-ai/quantika/commit/68bd4e16178a1798cbc6a41ee7ad876e7a1ab427))
+* **merge:** bring in main, with the OANDA and IBKR venues ([cf716ca](https://github.com/nexow-ai/quantika/commit/cf716ca67fe563620e33497e1fd4b11570ba152f))
+* **merge:** bring in main, with the OANDA and IBKR venues ([2b38a14](https://github.com/nexow-ai/quantika/commit/2b38a1430d9c48f50de80f412cd87db1eb035292))
+* **merge:** bring in main, with the OANDA and IBKR venues ([bbadfce](https://github.com/nexow-ai/quantika/commit/bbadfce1ea37ed108e722d5a9fa0dbc1b759fb79))
+* **merge:** bring in main, with the OANDA and IBKR venues ([b987246](https://github.com/nexow-ai/quantika/commit/b9872466d496f44fc309daac92939ed13ea39f3f))
+* **merge:** bring in the form's Test account and Simulator modes ([1d211df](https://github.com/nexow-ai/quantika/commit/1d211dfd8ae8200f9c73fbed200fa33e28e466d1))
+
 ## [0.12.0](https://github.com/nexow-ai/quantika/compare/v0.11.0...v0.12.0) (2026-12-15)
 
 ### Features
