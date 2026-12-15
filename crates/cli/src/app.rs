@@ -671,7 +671,7 @@ impl App {
                     .map(Command::item)
                     .collect();
                 // A setting rather than Ctrl+B's command, which would move the focus first.
-                items.push(format!("{SHOW_EXPLORER:<46}Ctrl+B"));
+                items.push(keymap::row(SHOW_EXPLORER, "Ctrl+B"));
                 items.push(SHOW_MONITOR.to_owned());
                 items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
                 if self.in_window {
@@ -706,7 +706,7 @@ impl App {
                 let items = (hidden.iter())
                     .map(|(title, _)| {
                         let (key, label) = title.split_once(' ').unwrap_or((title, ""));
-                        format!("{label:<16}{key}")
+                        keymap::row(label, key)
                     })
                     .collect();
                 let tab = explorer::TABS[self.explorer.tab];
