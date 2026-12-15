@@ -1248,7 +1248,7 @@ impl Terminals {
             let hint = Paragraph::new(
                 "No tab open. Alt+T opens a terminal, Claude Code, Codex or another coding agent.",
             )
-            .style(Style::new().fg(Color::DarkGray));
+            .style(Style::new().fg(crate::theme::MUTED));
             frame.render_widget(hint, area);
             return error;
         }
