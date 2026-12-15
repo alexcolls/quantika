@@ -17,6 +17,7 @@ use quantika_exec::binance::{Binance, Keys};
 use quantika_exec::hyperliquid::Hyperliquid;
 use quantika_exec::ibkr::Ibkr;
 use quantika_exec::oanda::Oanda;
+use rayon::prelude::*;
 
 fn text<E: ToString>(err: E) -> String {
     err.to_string()
@@ -271,17 +272,20 @@ fn common_currency(found: &[(i64, Instrument)]) -> String {
     }
 }
 
-/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
-pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
-    let mut spec = parse_spec(words)?;
-    let entry = strategy(&spec.strategy)?;
+/// The catalog's instruments `spec`'s symbols name, then the rates of their other currencies
+/// to its base, which they set if it has none, with the rates' numbers. Rates the catalog
+/// lacks are fetched, which `notes` says.
+#[allow(clippy::type_complexity)]
+fn priced(
+    catalog: &Catalog,
+    spec: &mut Spec,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<(i64, Instrument)>, Vec<(String, InstrumentId)>), String> {
     let interval = spec.interval;
-    let mut notes = Vec::new();
     let mut found = instruments(catalog, &spec.symbols, interval)?;
     if spec.config.base.is_empty() {
         spec.config.base = common_currency(&found);
     }
-    let traded = found.len();
     // Each other currency's rate to the base, fetched if need be.
     let mut fx = Vec::new();
     let mut currencies: Vec<String> = found.iter().map(|(_, i)| i.currency.clone()).collect();
@@ -305,6 +309,27 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
         fx.push((currency, InstrumentId(found.len() as u32)));
         found.push(pair);
     }
+    Ok((found, fx))
+}
+
+/// `found`'s instruments, numbered as they come.
+fn numbered(found: Vec<(i64, Instrument)>) -> Vec<Instrument> {
+    (found.into_iter().enumerate())
+        .map(|(i, (_, instrument))| Instrument {
+            id: InstrumentId(i as u32),
+            ..instrument
+        })
+        .collect()
+}
+
+/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
+pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
+    let mut spec = parse_spec(words)?;
+    let entry = strategy(&spec.strategy)?;
+    let interval = spec.interval;
+    let mut notes = Vec::new();
+    let traded = spec.symbols.len();
+    let (found, fx) = priced(catalog, &mut spec, &mut notes)?;
 
     // A replay of ticks spans the days recorded, unless told otherwise, and the bars before it
     // warm the strategy up.
@@ -357,15 +382,9 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
             &bars[start..end.max(start)]
         })
         .collect();
-    let instruments: Vec<Instrument> = (found.into_iter().enumerate())
-        .map(|(i, (_, instrument))| Instrument {
-            id: InstrumentId(i as u32),
-            ..instrument
-        })
-        .collect();
     let setup = Setup {
         traded: (0..traded as u32).map(InstrumentId).collect(),
-        instruments,
+        instruments: numbered(found),
         series,
         interval,
         fx,
@@ -400,6 +419,223 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
         elapsed,
         notes,
     })
+}
+
+pub const SWEEP_USAGE: &str =
+    "sweep NAME --symbols A,B [backtest's options…] param=5,10,20 param=50..200:50 …
+         [--by sharpe] [--top 20]
+         Backtests every combination of the parameters' values over the same bars, on every
+         core, and lists the best by --by, any metric backtest gives. Bars only, not --ticks,
+         and the runs aren't kept: the best's backtest line keeps one.";
+
+/// The most combinations one sweep runs.
+const MOST_COMBINATIONS: usize = 100_000;
+
+/// Backtests the strategy `words` describe with every combination of their parameters' values,
+/// in parallel over the same bars, and lists the best.
+pub fn sweep(catalog: &Catalog, words: &[String]) -> Result<String, String> {
+    let (words, axes, by, top) = sweep_words(words)?;
+    let mut spec = parse_spec(&words)?;
+    if spec.config.tick_latency.is_some() {
+        return Err("sweep replays bars, not --ticks".into());
+    }
+    let entry = strategy(&spec.strategy)?;
+    let combinations = combinations(&axes);
+    if combinations.len() > MOST_COMBINATIONS {
+        return Err(format!(
+            "{} combinations: at most {MOST_COMBINATIONS}",
+            combinations.len()
+        ));
+    }
+    let mut notes = Vec::new();
+    let traded = spec.symbols.len();
+    let (found, fx) = priced(catalog, &mut spec, &mut notes)?;
+    let maps: Vec<Series> = (found.iter())
+        .map(|(id, _)| catalog.open_series(*id, spec.interval).map_err(text))
+        .collect::<Result<_, _>>()?;
+    let (from, to) = (spec.from.unwrap_or(Ts::MIN), spec.to.unwrap_or(Ts::MAX));
+    let series = (maps.iter())
+        .map(|map| {
+            let bars = map.bars();
+            let start = bars.partition_point(|bar| bar.ts < from);
+            &bars[start..bars.partition_point(|bar| bar.ts < to).max(start)]
+        })
+        .collect();
+    let setup = Setup {
+        traded: (0..traded as u32).map(InstrumentId).collect(),
+        instruments: numbered(found),
+        series,
+        interval: spec.interval,
+        fx,
+        config: spec.config,
+    };
+    let started = Instant::now();
+    // Each run keeps its metrics only: thousands of equity curves would fill the memory.
+    let ran: Vec<_> = (combinations.into_par_iter())
+        .map(|params| {
+            let metrics = entry.backtest(&setup, &params).map(|report| report.metrics);
+            (params, metrics)
+        })
+        .collect();
+    let elapsed = started.elapsed();
+    let mut refused = None;
+    let mut rows = Vec::new();
+    for (params, metrics) in ran {
+        match metrics {
+            Ok(metrics) => rows.push((params, metrics)),
+            Err(why) => refused.get_or_insert((0, why)).0 += 1,
+        }
+    }
+    let Some((_, first)) = rows.first() else {
+        return Err(refused.map_or("nothing to run".into(), |(_, why)| why));
+    };
+    if !first.iter().any(|(name, _)| *name == by) {
+        let names: Vec<_> = first.iter().map(|(name, _)| *name).collect();
+        return Err(format!("--by {by}? it's one of {}", names.join(", ")));
+    }
+    let value = |metrics: &[(&str, f64)], name: &str| {
+        (metrics.iter())
+            .find(|(n, _)| *n == name)
+            .map_or(f64::NAN, |(_, v)| *v)
+    };
+    rank(
+        &mut rows,
+        |metrics| value(metrics, &by),
+        lower_is_better(&by),
+    );
+
+    let mut out = String::new();
+    for note in &notes {
+        out += &format!("{note}\n");
+    }
+    let shown = ["total_return", "sharpe", "max_drawdown", "trades"];
+    let columns: Vec<&str> = std::iter::once(by.as_str())
+        .chain(shown.into_iter().filter(|name| *name != by))
+        .collect();
+    let names: Vec<&str> = axes.iter().map(|(name, _)| name.as_str()).collect();
+    for name in names.iter().chain(&columns) {
+        out += &format!("{name:>14}");
+    }
+    out += "\n";
+    for (params, metrics) in rows.iter().take(top) {
+        for (_, value) in params {
+            out += &format!("{value:>14}");
+        }
+        for name in &columns {
+            out += &format!("{:>14}", stats::format(name, value(metrics, name)));
+        }
+        out += "\n";
+    }
+    out += &format!(
+        "{} runs in {:.2} s on {} thread(s)",
+        rows.len(),
+        elapsed.as_secs_f64(),
+        rayon::current_num_threads()
+    );
+    if let Some((count, why)) = refused {
+        out += &format!(", {count} refused, as: {why}");
+    }
+    let (params, _) = &rows[0];
+    let given: Vec<String> = params
+        .iter()
+        .map(|(name, v)| format!("{name}={v}"))
+        .collect();
+    out += &format!(
+        "\nto keep the best: quantika-cli backtest {} {}\n",
+        words.join(" "),
+        given.join(" ")
+    );
+    Ok(out)
+}
+
+/// `words` without the sweep's own: the parameters' values to sweep, `--by` and `--top`.
+#[allow(clippy::type_complexity)]
+fn sweep_words(
+    words: &[String],
+) -> Result<(Vec<String>, Vec<(String, Vec<f64>)>, String, usize), String> {
+    let (mut rest, mut axes, mut by, mut top) = (Vec::new(), Vec::new(), "sharpe".into(), 20);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+        match word.as_str() {
+            "--by" => by = value()?.clone(),
+            "--top" => {
+                let n = value()?;
+                top = n
+                    .parse()
+                    .map_err(|_| format!("--top: {n} isn't a number"))?;
+            }
+            _ if !word.starts_with("--") && word.contains('=') => {
+                let (name, list) = word.split_once('=').expect("has =");
+                axes.push((name.to_owned(), values(list)?));
+            }
+            _ => rest.push(word.clone()),
+        }
+    }
+    Ok((rest, axes, by, top))
+}
+
+/// A parameter's values to sweep: `5,10,20`, `50..200:50` from 50 to 200 in steps of 50, or a
+/// mix of both.
+fn values(list: &str) -> Result<Vec<f64>, String> {
+    let number = |text: &str| {
+        (text.parse::<f64>().ok().filter(|n| n.is_finite()))
+            .ok_or_else(|| format!("{list}: {text} isn't a number"))
+    };
+    let mut values = Vec::new();
+    for part in list.split(',') {
+        let Some((low, rest)) = part.split_once("..") else {
+            values.push(number(part)?);
+            continue;
+        };
+        let (high, step) = (rest.split_once(':'))
+            .ok_or_else(|| format!("{part}: a range takes a step, as in 10..100:10"))?;
+        let (low, high, step) = (number(low)?, number(high)?, number(step)?);
+        if step <= 0.0 || high < low || (high - low) / step > MOST_COMBINATIONS as f64 {
+            return Err(format!("{part}: from low to high, in steps more than 0"));
+        }
+        // Rounded, for 0.1 steps not to give 0.30000000000000004.
+        let steps = ((high - low) / step + 1e-9).floor() as usize;
+        values.extend((0..=steps).map(|k| ((low + k as f64 * step) * 1e9).round() / 1e9));
+    }
+    Ok(values)
+}
+
+/// Every combination of `axes`' values, the last axis's changing first.
+fn combinations(axes: &[(String, Vec<f64>)]) -> Vec<Vec<(String, f64)>> {
+    axes.iter()
+        .fold(vec![Vec::new()], |combinations, (name, values)| {
+            (combinations.iter())
+                .flat_map(|given| {
+                    values.iter().map(move |&value| {
+                        let mut given = given.clone();
+                        given.push((name.clone(), value));
+                        given
+                    })
+                })
+                .collect()
+        })
+}
+
+/// Whether less of metric `name` is better, as with drawdowns.
+fn lower_is_better(name: &str) -> bool {
+    matches!(
+        name,
+        "volatility" | "max_drawdown" | "max_drawdown_days" | "fees" | "turnover"
+    )
+}
+
+/// Sorts `rows` best first by `score`, or least first if `lower`, with no score last.
+fn rank<P, M>(rows: &mut [(P, M)], score: impl Fn(&M) -> f64, lower: bool) {
+    rows.sort_by(|(_, a), (_, b)| {
+        let (a, b) = (score(a), score(b));
+        let order = if lower {
+            a.total_cmp(&b)
+        } else {
+            b.total_cmp(&a)
+        };
+        (a.is_nan().cmp(&b.is_nan())).then(order)
+    });
 }
 
 pub const LIVE_USAGE: &str =
@@ -496,12 +732,7 @@ pub fn live(
         })
         .collect();
     let warm: usize = series.iter().map(|bars| bars.len()).sum();
-    let instruments: Vec<Instrument> = (found.into_iter().enumerate())
-        .map(|(i, (_, instrument))| Instrument {
-            id: InstrumentId(i as u32),
-            ..instrument
-        })
-        .collect();
+    let instruments = numbered(found);
     let setup = Setup {
         traded: (0..instruments.len() as u32).map(InstrumentId).collect(),
         instruments,
@@ -1115,5 +1346,84 @@ mod tests {
             "no 1d bars of NOPE: quantika-cli fetch NOPE --interval 1d"
         );
         assert!(report_text(&ran).contains("total_return"));
+
+        // A sweep's best is what its backtest gives.
+        let swept = sweep(
+            &catalog,
+            &words("sma_cross --symbols TEST fast=5,10 slow=20..40:20 --by sharpe --top 4"),
+        )
+        .unwrap();
+        let lines: Vec<&str> = swept.lines().collect();
+        assert_eq!(lines.len(), 1 + 4 + 2, "{swept}");
+        assert!(lines[5].starts_with("4 runs in "), "{swept}");
+        // Best first, by the third column: fast, slow, then sharpe.
+        let sharpes: Vec<f64> = (lines[1..5].iter())
+            .map(|line| line.split_whitespace().nth(2).unwrap().parse().unwrap())
+            .collect();
+        assert!(sharpes.is_sorted_by(|a, b| a >= b), "{swept}");
+        let best = lines[6]
+            .strip_prefix("to keep the best: quantika-cli ")
+            .unwrap();
+        assert!(best.starts_with("backtest sma_cross --symbols TEST fast="));
+        let ran = backtest(&catalog, &words(&best["backtest ".len()..])).unwrap();
+        let sharpe = ran
+            .report
+            .metrics
+            .iter()
+            .find(|(name, _)| *name == "sharpe");
+        let cells: Vec<&str> = lines[1].split_whitespace().collect();
+        assert_eq!(cells[2], stats::format("sharpe", sharpe.unwrap().1));
+        let err = sweep(
+            &catalog,
+            &words("sma_cross --symbols TEST fast=1..100001:1"),
+        );
+        assert_eq!(err.unwrap_err(), "100001 combinations: at most 100000");
+        let err = sweep(&catalog, &words("sma_cross --symbols TEST nope=1,2"));
+        assert!(err.unwrap_err().contains("no parameter nope"));
+        let err = sweep(
+            &catalog,
+            &words("sma_cross --symbols TEST fast=5 --by luck"),
+        );
+        assert!(err.unwrap_err().starts_with("--by luck?"));
+    }
+
+    #[test]
+    fn sweeps_take_lists_and_ranges() {
+        assert_eq!(values("5,10,20"), Ok(vec![5.0, 10.0, 20.0]));
+        assert_eq!(values("50..200:50"), Ok(vec![50.0, 100.0, 150.0, 200.0]));
+        assert_eq!(values("1,0.1..0.3:0.1"), Ok(vec![1.0, 0.1, 0.2, 0.3]));
+        assert_eq!(values("10..25:10"), Ok(vec![10.0, 20.0]));
+        assert!(values("10..100").is_err());
+        assert!(values("100..10:5").is_err());
+        assert!(values("1..2:0").is_err());
+        assert!(values("1..2:-1").is_err());
+        assert!(values("five").is_err());
+
+        let (rest, axes, by, top) = sweep_words(&words(
+            "sma_cross --symbols SPY fast=5,10 slow=50 --by calmar --top 3",
+        ))
+        .unwrap();
+        assert_eq!(rest, words("sma_cross --symbols SPY"));
+        assert_eq!((by.as_str(), top), ("calmar", 3));
+        let combinations = combinations(&axes);
+        let named = |fast, slow| vec![("fast".to_owned(), fast), ("slow".to_owned(), slow)];
+        assert_eq!(combinations, [named(5.0, 50.0), named(10.0, 50.0)]);
+        assert_eq!(super::combinations(&[]), [Vec::new()]);
+    }
+
+    #[test]
+    fn sweeps_rank_best_first_and_unscored_last() {
+        let mut rows = vec![(1, 0.5), (2, f64::NAN), (3, 2.0), (4, -1.0)];
+        rank(&mut rows, |&score| score, false);
+        assert_eq!(
+            rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [3, 1, 4, 2]
+        );
+        rank(&mut rows, |&score| score, true);
+        assert_eq!(
+            rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [4, 1, 3, 2]
+        );
+        assert!(lower_is_better("max_drawdown") && !lower_is_better("sharpe"));
     }
 }

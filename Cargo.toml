@@ -42,6 +42,8 @@ sha3 = { version = "0.12", default-features = false }
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network"] }
 # Dates as ibapi takes and gives them.
 time = { version = "0.3", default-features = false, features = ["macros"] }
+# Parameter sweeps over every core.
+rayon = "1.12"
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 # Without its vt100 feature: 0.3 is built on vt100 0.16, so term.rs draws 0.18 itself.
