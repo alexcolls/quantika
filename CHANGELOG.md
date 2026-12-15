@@ -4,6 +4,20 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.11.0](https://github.com/nexow-ai/quantika/compare/v0.10.0...v0.11.0) (2026-12-15)
+
+### Features
+
+* **cli:** add the oanda command and an OANDA account tab ([f2a3bfc](https://github.com/nexow-ai/quantika/commit/f2a3bfc0e2f88c5d4214b3b8485d1993182daf73))
+* **cli:** fetch, backtest and run live on oanda: symbols ([f96abfa](https://github.com/nexow-ai/quantika/commit/f96abfaaed5c8721f7febe20be7b9c443f5afecd))
+* **data:** add OANDA v20 data, practice and live ([8fb2679](https://github.com/nexow-ai/quantika/commit/8fb26794c31afd795d040479ec2c94e4dd210611))
+* **exec:** trade OANDA practice and live accounts ([4800712](https://github.com/nexow-ai/quantika/commit/48007127a695e6e88134f31d136e53dc1280be35))
+
+### Documentation
+
+* document the OANDA venue ([aa21681](https://github.com/nexow-ai/quantika/commit/aa21681e6d8701e6c044d78ca85d000913f0f6b6))
+* **site:** list OANDA among the venues ([325f330](https://github.com/nexow-ai/quantika/commit/325f330654cd2efd1ba7986c37599badae6e203d))
+
 ## [0.10.0](https://github.com/nexow-ai/quantika/compare/v0.9.0...v0.10.0) (2026-12-15)
 
 ### Features
