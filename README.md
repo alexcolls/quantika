@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/alexcolls/quantika/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alexcolls/quantika/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/alexcolls/quantika/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/alexcolls/quantika?sort=semver&display_name=tag&color=22863a"></a>
-  <a href="./Cargo.toml"><img alt="Rust 1.89+" src="https://img.shields.io/badge/Rust-1.89%2B-CE422B?logo=rust&logoColor=white"></a>
+  <a href="./Cargo.toml"><img alt="Rust 1.90+" src="https://img.shields.io/badge/Rust-1.90%2B-CE422B?logo=rust&logoColor=white"></a>
   <a href="https://www.conventionalcommits.org/"><img alt="Conventional Commits" src="https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe5196"></a>
   <a href="./LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue"></a>
   <a href="./SECURITY.md"><img alt="Security policy" src="https://img.shields.io/badge/Security-policy-B91C1C"></a>
@@ -90,7 +90,7 @@ if you like. It checks for `git`, `make`, `curl` and a C compiler (SQLite is bui
 clones the latest release tag into `~/quantika` (`QUANTIKA_SRC` picks another folder), and runs
 `make install`. It never touches a checkout with changes of your own.
 
-By hand, with Rust 1.89 or newer:
+By hand, with Rust 1.90 or newer:
 
 ```sh
 git clone https://github.com/alexcolls/quantika && cd quantika

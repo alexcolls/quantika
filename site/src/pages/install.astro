@@ -3,7 +3,7 @@ import Base from '../layouts/Base.astro';
 import { GITHUB, INSTALL, facts } from '../lib/facts.ts';
 import { icon } from '../lib/icons.ts';
 ---
-<Base title="Install · Quantika" desc="One line builds Quantika for your CPU from the latest release. Linux, Rust 1.89 or newer." tab="install">
+<Base title="Install · Quantika" desc="One line builds Quantika for your CPU from the latest release. Linux, Rust 1.90 or newer." tab="install">
 <main id="main" class="page">
 <section class="block">
   <b class="ptitle"><span>01</span>install</b>
@@ -12,7 +12,7 @@ import { icon } from '../lib/icons.ts';
   <div class="code" data-lang="sh · linux"><pre><code><span class="ps">$ </span>{INSTALL}</code></pre></div>
   <ul class="steps">
     <li>Checks for <code>git</code>, <code>make</code>, <code>curl</code> and a C compiler (SQLite is built from source)</li>
-    <li>Uses your Rust 1.89+, or offers to install it with rustup, and asks first</li>
+    <li>Uses your Rust 1.90+, or offers to install it with rustup, and asks first</li>
     <li>Clones the latest release tag into <code>~/quantika</code> (<code>QUANTIKA_SRC</code> picks another folder)</li>
     <li>Runs <code>make install</code>: <code>quantika-cli</code> and <code>quantika</code> into <code>~/.cargo/bin</code>, with a menu entry and its icon</li>
     <li>Never touches a checkout with changes of your own: it tells you how to update it instead</li>
@@ -22,7 +22,7 @@ import { icon } from '../lib/icons.ts';
 
 <section class="block">
   <b class="ptitle"><span>02</span>by hand</b>
-  <header class="head"><h2>Or from<br><em>source.</em></h2><p>The same thing, step by step. You need Linux, Rust 1.89 or newer, <code>curl</code> and a C compiler.</p></header>
+  <header class="head"><h2>Or from<br><em>source.</em></h2><p>The same thing, step by step. You need Linux, Rust 1.90 or newer, <code>curl</code> and a C compiler.</p></header>
   <div class="twocol">
     <div>
       <h3>Build and install</h3>
