@@ -10,11 +10,12 @@ use quantika_data::binance::{self, Market};
 use quantika_data::oanda::{self, Env};
 use quantika_data::ticks::{self, Ticks};
 use quantika_data::{Catalog, History, NewRun, Series, yahoo};
-use quantika_data::{alpaca, hyperliquid};
+use quantika_data::{alpaca, hyperliquid, ibkr};
 use quantika_engine::{Config, Ctx, Fees, Limits, Live, Replay, Report, Setup, Venue, stats};
 use quantika_exec::alpaca::Alpaca;
 use quantika_exec::binance::{Binance, Keys};
 use quantika_exec::hyperliquid::Hyperliquid;
+use quantika_exec::ibkr::Ibkr;
 use quantika_exec::oanda::Oanda;
 
 fn text<E: ToString>(err: E) -> String {
@@ -22,11 +23,12 @@ fn text<E: ToString>(err: E) -> String {
 }
 
 /// The venue and the symbol `text` names: `binance:BTCUSDT`, `binance-usdm:BTCUSDT` for
-/// Binance's futures, `hyperliquid:BTC` for Hyperliquid's, `alpaca:SPY` for a US stock at
-/// Alpaca, `oanda:EUR_USD` for OANDA's, or plain `SPY` for Yahoo.
+/// Binance's futures, `hyperliquid:BTC` for Hyperliquid's, `alpaca:SPY` or `ibkr:SPY` for a US
+/// stock at Alpaca or Interactive Brokers, `oanda:EUR_USD` for OANDA's, or plain `SPY` for
+/// Yahoo.
 pub fn split_symbol(text: &str) -> Result<(&str, &str), String> {
     let mut venues: Vec<_> = Market::ALL.iter().map(|m| m.venue()).collect();
-    venues.extend([hyperliquid::VENUE, alpaca::VENUE, oanda::VENUE]);
+    venues.extend([hyperliquid::VENUE, alpaca::VENUE, oanda::VENUE, ibkr::VENUE]);
     match text.split_once(':') {
         None => Ok((yahoo::VENUE, text)),
         Some((venue, symbol)) if venues.contains(&venue) => Ok((venue, symbol)),
@@ -45,8 +47,8 @@ pub fn label(instrument: &Instrument) -> String {
     }
 }
 
-/// `given`'s `interval` bars that opened in `from..to`, from Yahoo, Binance, Hyperliquid or
-/// Alpaca or OANDA by its venue.
+/// `given`'s `interval` bars that opened in `from..to`, from Yahoo, Binance, Hyperliquid,
+/// Alpaca, OANDA or Interactive Brokers by its venue.
 pub fn history(given: &str, interval: Interval, from: Ts, to: Ts) -> Result<History, String> {
     let (venue, symbol) = split_symbol(given)?;
     match Market::from_venue(venue) {
@@ -54,6 +56,7 @@ pub fn history(given: &str, interval: Interval, from: Ts, to: Ts) -> Result<Hist
         None if venue == hyperliquid::VENUE => hyperliquid::history(symbol, interval, from, to),
         None if venue == alpaca::VENUE => alpaca::history(symbol, interval, from, to),
         None if venue == oanda::VENUE => oanda::history(symbol, interval, from, to),
+        None if venue == ibkr::VENUE => ibkr::history(symbol, interval, from, to),
         None => yahoo::history(symbol, interval, from, to),
     }
 }
@@ -414,7 +417,10 @@ pub const LIVE_USAGE: &str =
          oanda:EUR_USD,GBP_USD trades on an OANDA practice account, with
          QUANTIKA_OANDA_PRACTICE_TOKEN, and --mainnet on a live one, with
          QUANTIKA_OANDA_LIVE_TOKEN; QUANTIKA_OANDA_PRACTICE_ACCOUNT or …_LIVE_ACCOUNT says which
-         account when the token reaches several.
+         account when the token reaches several. ibkr:SPY,QQQ trades US stocks through the TWS
+         or IB Gateway at QUANTIKA_IBKR_ADDRESS, 127.0.0.1:4002 unless set: its paper account,
+         or with --mainnet a live one; QUANTIKA_IBKR_ACCOUNT picks one of several. IBKR's data
+         comes from there too, even with --paper.
          A run starts from what the account holds, the quote currency's cash and the symbols'
          assets or positions, and reads it again after a reconnect; --cash is for --paper. It
          won't trade an account already holding more in its symbols than --budget and
@@ -531,6 +537,11 @@ pub fn live(
             Some(Box::new(venue))
         }
         (On::Oanda, false) => Some(Box::new(Oanda::connect(env, instruments, events.clone())?)),
+        (On::Ibkr, false) => Some(Box::new(Ibkr::connect(
+            mainnet,
+            instruments,
+            events.clone(),
+        )?)),
     };
     let mode = match (paper, mainnet, on) {
         (true, _, _) => "paper",
@@ -549,16 +560,19 @@ pub fn live(
     let testnet = !paper && !mainnet;
     let home = catalog.home().to_owned();
     let ticks = match on {
-        On::Binance(market) => binance::tick_venue(market, testnet),
-        On::Hyperliquid => hyperliquid::tick_venue(testnet),
+        On::Binance(market) => Some(binance::tick_venue(market, testnet)),
+        On::Hyperliquid => Some(hyperliquid::tick_venue(testnet)),
         // Its prices are the market's, from IEX, whichever account trades.
-        On::Alpaca => alpaca::VENUE.to_owned(),
-        On::Oanda => oanda::VENUE.to_owned(),
+        On::Alpaca => Some(alpaca::VENUE.to_owned()),
+        On::Oanda => Some(oanda::VENUE.to_owned()),
+        On::Ibkr => None, // Its feed has no ticks.
     };
-    say(format!(
-        "recording ticks to {}",
-        home.join("ticks").join(ticks).display()
-    ));
+    if let Some(ticks) = ticks {
+        say(format!(
+            "recording ticks to {}",
+            home.join("ticks").join(ticks).display()
+        ));
+    }
     // Held to the run's end: dropping it ends OANDA's feed.
     let _feed = match on {
         On::Binance(market) => {
@@ -587,6 +601,10 @@ pub fn live(
                 events,
                 Some(home),
             ))
+        }
+        On::Ibkr => {
+            ibkr::feed(symbols, next, interval, events);
+            None
         }
     };
     say(format!(
@@ -649,6 +667,7 @@ pub fn live(
             On::Hyperliquid => "Hyperliquid",
             On::Alpaca => "Alpaca",
             On::Oanda => "OANDA",
+            On::Ibkr => "IBKR",
         };
         notes.push(format!("{open} order(s) still open at {at}"));
     }
@@ -671,6 +690,7 @@ enum On {
     Hyperliquid,
     Alpaca,
     Oanda,
+    Ibkr,
 }
 
 /// The one venue `symbols` are all on, which a live run trades on.
@@ -683,10 +703,11 @@ fn live_venue(symbols: &[String]) -> Result<On, String> {
             None if venue == hyperliquid::VENUE => On::Hyperliquid,
             None if venue == alpaca::VENUE => On::Alpaca,
             None if venue == oanda::VENUE => On::Oanda,
+            None if venue == ibkr::VENUE => On::Ibkr,
             None => {
                 return Err(format!(
-                    "{given}: live runs trade binance:, binance-usdm:, hyperliquid:, alpaca: or \
-                     oanda: symbols"
+                    "{given}: live runs trade binance:, binance-usdm:, hyperliquid:, alpaca:, \
+                     oanda: or ibkr: symbols"
                 ));
             }
         };
@@ -940,6 +961,11 @@ mod tests {
             Ok(On::Binance(Market::UsdM))
         );
         assert!(live_venue(&symbols(&["oanda:EUR_USD", "binance:BTCUSDT"])).is_err());
+        assert_eq!(
+            live_venue(&symbols(&["ibkr:SPY", "ibkr:QQQ"])),
+            Ok(On::Ibkr)
+        );
+        assert!(live_venue(&symbols(&["ibkr:SPY", "alpaca:SPY"])).is_err());
         assert!(
             live_venue(&symbols(&["SPY"])).is_err(),
             "Yahoo has no orders"
