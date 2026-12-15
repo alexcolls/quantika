@@ -43,6 +43,10 @@ fn keys_map_to_the_bytes_a_terminal_sends() {
     assert_eq!(key(KeyCode::Left, CTRL), b"\x1b[1;5D");
     assert_eq!(key(KeyCode::Right, SHIFT), b"\x1b[1;2C");
     assert_eq!(key(KeyCode::Delete, NONE), b"\x1b[3~");
+    // Words, as Claude Code and the shells delete them.
+    assert_eq!(key(KeyCode::Backspace, CTRL), [0x17]);
+    assert_eq!(key(KeyCode::Delete, CTRL), b"\x1bd");
+    assert_eq!(key(KeyCode::Delete, SHIFT), b"\x1b[3;2~");
     assert_eq!(key(KeyCode::PageUp, SHIFT), b"\x1b[5;2~");
     assert_eq!(key(KeyCode::F(1), NONE), b"\x1bOP");
     assert_eq!(key(KeyCode::F(5), NONE), b"\x1b[15~");

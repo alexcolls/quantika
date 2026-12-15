@@ -1180,7 +1180,9 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
         KeyCode::Enter => with_alt(vec![b'\r']),
         KeyCode::Tab => with_alt(vec![b'\t']),
         KeyCode::BackTab => b"\x1b[Z".to_vec(),
-        KeyCode::Backspace if ctrl => with_alt(vec![0x08]),
+        // Words go as VS Code's terminal sends them: Ctrl+W back, Alt+D forward. Claude Code and
+        // the shells take those, but a plain Backspace or Delete for 0x08 and CSI 3;5~.
+        KeyCode::Backspace if ctrl => with_alt(vec![0x17]),
         KeyCode::Backspace => with_alt(vec![0x7f]),
         KeyCode::Esc => with_alt(vec![0x1b]),
         KeyCode::Up => csi_letter('A'),
@@ -1190,6 +1192,7 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
         KeyCode::Home => csi_letter('H'),
         KeyCode::End => csi_letter('F'),
         KeyCode::Insert => csi_tilde(2),
+        KeyCode::Delete if ctrl && !shift => with_alt(b"\x1bd".to_vec()),
         KeyCode::Delete => csi_tilde(3),
         KeyCode::PageUp => csi_tilde(5),
         KeyCode::PageDown => csi_tilde(6),
