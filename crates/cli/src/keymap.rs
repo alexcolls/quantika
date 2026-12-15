@@ -43,6 +43,8 @@ pub enum Popover {
     Actions,
     /// The right-click menu of a Terminal or Monitor tab.
     Tab,
+    /// What the data home holds, and what the machine and Quantika use.
+    Stats,
 }
 
 impl Popover {
@@ -134,6 +136,10 @@ pub const COMMANDS: &[Command] = &[
     ),
     popover("Layout: panes, zoom and quotes", Popover::Layout),
     popover("Change the theme or the accent color", Popover::Theme),
+    popover(
+        "Stats: the data on disk, the machine and Quantika's use",
+        Popover::Stats,
+    ),
     keys(
         "Next tab, on into the next pane",
         "Alt+→",
@@ -405,7 +411,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// The footer's buttons, each with the command it runs. Those that open a popover get a ▴.
-pub const FOOTER: [(&str, &str); 7] = [
+pub const FOOTER: [(&str, &str); 8] = [
     ("Project", "Project: switch, open, new tab or window"),
     ("Keys", "Show the keys for the focused pane"),
     ("Runs", "Runs: backtest, open a run, or go live"),
@@ -413,6 +419,10 @@ pub const FOOTER: [(&str, &str); 7] = [
     ("Skills", "Skills: every agent's, on or off, into a tab"),
     ("Layout", "Layout: panes, zoom and quotes"),
     ("Theme", "Change the theme or the accent color"),
+    (
+        "Stats",
+        "Stats: the data on disk, the machine and Quantika's use",
+    ),
 ];
 
 /// The command that opens `kind`'s popover.

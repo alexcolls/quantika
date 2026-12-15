@@ -32,6 +32,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha3 = { version = "0.12", default-features = false }
+# The Stats popover's machine and process use.
+sysinfo = { version = "0.38", default-features = false, features = ["system", "disk", "network"] }
 # Dates as ibapi takes and gives them.
 time = { version = "0.3", default-features = false, features = ["macros"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal"] }
