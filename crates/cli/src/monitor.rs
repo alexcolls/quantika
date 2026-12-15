@@ -704,9 +704,10 @@ impl Monitor {
                  Binance's testnet takes them, with QUANTIKA_BINANCE_KEY and \
                  QUANTIKA_BINANCE_SECRET_FILE, Hyperliquid's for hyperliquid: symbols, with \
                  QUANTIKA_HYPERLIQUID_SECRET_FILE, an Alpaca paper account for alpaca: ones, with \
-                 QUANTIKA_ALPACA_KEY and QUANTIKA_ALPACA_SECRET_FILE, or an OANDA practice account \
-                 for oanda: ones, with QUANTIKA_OANDA_PRACTICE_TOKEN, and --mainnet trades real \
-                 money, within the --budget and --max-drawdown it needs.",
+                 QUANTIKA_ALPACA_KEY and QUANTIKA_ALPACA_SECRET_FILE, an OANDA practice account \
+                 for oanda: ones, with QUANTIKA_OANDA_PRACTICE_TOKEN, or the paper account of the \
+                 IB Gateway or TWS at QUANTIKA_IBKR_ADDRESS for ibkr: ones, and --mainnet trades \
+                 real money, within the --budget and --max-drawdown it needs.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));

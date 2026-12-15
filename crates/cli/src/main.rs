@@ -42,7 +42,7 @@ const USAGE: &str = "usage:
   quantika-cli [FOLDER]         the terminal app, in a project folder
   quantika-cli fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]
                                 Yahoo's SPY, or binance:BTCUSDT, binance-usdm:BTCUSDT,
-                                hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD
+                                hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD, ibkr:SPY
   quantika-cli ls
   quantika-cli strategies
   quantika-cli bench [--instruments 100] [--bars 100000]

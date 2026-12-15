@@ -59,7 +59,7 @@ const VENUE_ROWS: [(&str, &str, &str, bool); 8] = [
         "bars, live feed, orders, account",
         true,
     ),
-    ("IBKR", "", "planned", false),
+    ("IBKR US stocks", "ibkr", "bars, live bars, orders", true),
 ];
 
 /// The variable with each venue row's key, if it needs one.

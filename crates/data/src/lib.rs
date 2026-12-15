@@ -4,6 +4,7 @@ pub mod alpaca;
 pub mod binance;
 pub mod catalog;
 pub mod hyperliquid;
+pub mod ibkr;
 pub mod oanda;
 pub mod store;
 pub mod ticks;
@@ -98,9 +99,51 @@ pub(crate) fn caught_up(
         .collect()
 }
 
+/// When a feed that polls for bars asks next, after `now`: each of `after` past the start of
+/// the `period` it's in, or the first of them past the next one's. The later one is for bars
+/// that came late.
+pub(crate) fn next_poll(now: Ts, period: Ts, after: [Ts; 2]) -> Ts {
+    let start = now.div_euclid(period) * period;
+    [
+        start + after[0],
+        start + after[1],
+        start + period + after[0],
+    ]
+    .into_iter()
+    .find(|&at| at > now)
+    .unwrap_or(start + period + after[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn polls_follow_each_period_twice() {
+        use quantika_core::time::{HOUR, MINUTE, SECOND, parse_date};
+        let (settle, late) = (2 * SECOND, 15 * SECOND);
+        let hour = parse_date("2026-12-15").unwrap() + 14 * HOUR;
+        assert_eq!(next_poll(hour, MINUTE, [settle, late]), hour + settle);
+        assert_eq!(
+            next_poll(hour + settle, MINUTE, [settle, late]),
+            hour + late
+        );
+        assert_eq!(
+            next_poll(hour + late, MINUTE, [settle, late]),
+            hour + MINUTE + settle
+        );
+        assert_eq!(
+            next_poll(hour + 30 * SECOND, MINUTE, [settle, late]),
+            hour + MINUTE + settle
+        );
+        assert_eq!(
+            next_poll(hour + 5 * SECOND, HOUR, [settle, late]),
+            hour + late
+        );
+        assert_eq!(
+            next_poll(hour + 10 * MINUTE, HOUR, [settle, late]),
+            hour + HOUR + settle
+        );
+    }
 
     /// Nanoseconds in a millisecond.
     const MS: Ts = 1_000_000;
