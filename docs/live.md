@@ -5,8 +5,8 @@ quantika-cli live NAME --symbols binance:A,B [--interval 1m] [--from YYYY-MM-DD]
                        [--paper | --mainnet] [backtest's options…] [param=value…]
 ```
 
-A live run trades a registered strategy on Binance, spot or USDⓈ-M futures, through the same engine
-a backtest uses, until Ctrl+C or SIGTERM. Stopping it keeps the run in the catalog like a
+A live run trades a registered strategy on Binance, spot or USDⓈ-M futures, or on
+[OANDA](#oanda), through the same engine a backtest uses, until Ctrl+C or SIGTERM. Stopping it keeps the run in the catalog like a
 backtest, with its equity curve and fills.
 
 ## Three modes
@@ -40,6 +40,54 @@ openssl pkey -in ~/.config/quantika/binance.pem -pubout   # register this with B
 
 Testnet and mainnet keys are separate. See [SECURITY.md](../SECURITY.md#exchange-keys) for how to
 scope a mainnet key.
+
+## OANDA
+
+`oanda:` symbols, like `oanda:EUR_USD,GBP_USD`, trade at OANDA. A run uses a **practice** (demo)
+account by default and a **live** one with `--mainnet`, which needs `--budget` and
+`--max-drawdown` as on Binance. `--paper` fills on the simulator with OANDA's prices.
+
+```sh
+export QUANTIKA_OANDA_PRACTICE_TOKEN=…     # from OANDA's hub, for practice accounts
+export QUANTIKA_OANDA_LIVE_TOKEN=…         # for live accounts; a token works on its own only
+export QUANTIKA_OANDA_PRACTICE_ACCOUNT=101-…   # only if the token reaches several accounts
+export QUANTIKA_OANDA_LIVE_ACCOUNT=001-…
+```
+
+- Orders go out over v20 REST, a request each: markets fill-or-kill, limits and stops good till
+  canceled. They reduce a position before opening the other way, so hedging accounts stay
+  netted. Fills, cancels and rejects come back on the account's transaction stream.
+- The run starts from the account's balance and its positions in the run's symbols, and reads
+  them again whenever the transaction stream reconnects, along with the units each of the run's
+  orders still has pending. It then passes on only the transactions after the account's last one.
+  A symbol held both long and short is refused.
+- Deposits and withdrawals, including those made while the stream was down, reach the run as
+  transfers. They change its cash but not its drawdown limit.
+- An account kept in another currency than the symbols are priced in, like a euro account trading
+  `EUR_USD`, is converted at OANDA's rates. The run counts in the symbols' currency, dollars here.
+- Quotes come from the pricing stream, at most 4 a second a symbol. OANDA streams no bars, so the
+  run asks for each about 2 seconds after it closes, and again while one is late and the market is
+  open.
+- OANDA takes 2 new connections a second, and every request is one, so this process spaces them
+  500 ms apart.
+
+`quantika-cli oanda` reaches every v20 endpoint, on practice or with `--live`, and prints its JSON:
+
+```sh
+quantika-cli oanda                                   # lists the endpoints
+quantika-cli oanda summary
+quantika-cli oanda pricing instruments=EUR_USD,USD_JPY
+quantika-cli oanda candles EUR_USD granularity=H1 count=10
+quantika-cli oanda create-order --body '{"order":{"type":"MARKET","instrument":"EUR_USD","units":"100"}}'
+quantika-cli oanda close-trade 6397
+quantika-cli oanda --live transactions-since id=1200
+quantika-cli oanda price-stream instruments=EUR_USD   # until Ctrl+C
+```
+
+In the TUI, Enter on *Oanda practice* or *Oanda live* in the Explorer's Venues tab opens the
+account in the Monitor: its balance, NAV and margin, its positions, trades and pending orders,
+read every 3 seconds. `x` closes the selected position or trade, or cancels the order, once you
+confirm, by typing `yes` on a live account.
 
 ## How a run goes
 
@@ -126,4 +174,7 @@ A client may send one line: `stop`. The types are `Run`, `Update` and `Snapshot`
 - In a replay, bars arrive exactly at their close; in a live run they arrive 100–200 ms later.
 - An order partly filled while the connection was down keeps its old remaining quantity in the
   engine until it closes. That only matters to strategies that leave orders resting on the book.
-- Binance is the only venue. Hyperliquid, Alpaca, Oanda and IBKR are planned, in that order.
+- OANDA's daily financing isn't counted as it's charged: a run's equity drifts from the account's
+  NAV by it until a reconnect reads the account again. OANDA's bars come about 2 seconds after
+  they close, not 100–200 ms.
+- Binance, Hyperliquid, Alpaca and OANDA are the venues. IBKR is planned.

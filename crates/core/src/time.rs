@@ -69,6 +69,44 @@ pub fn fmt_ts(ts: Ts) -> String {
     format!("{} {:02}:{:02}", fmt_date(ts), minutes / 60, minutes % 60)
 }
 
+/// An RFC 3339 time, as web APIs write them: `2015-01-31T14:30:00Z`, or with a fraction of a
+/// second down to nanoseconds, or an offset such as `-05:00` in place of `Z`.
+pub fn parse_rfc3339(text: &str) -> Option<Ts> {
+    let (date, time) = text.split_once(['T', 't', ' '])?;
+    let day = parse_date(date)?;
+    let (clock, offset) = match time.strip_suffix(['Z', 'z']) {
+        Some(clock) => (clock, 0),
+        None => {
+            let at = time.rfind(['+', '-'])?;
+            let (hours, minutes) = time[at + 1..].split_once(':')?;
+            let offset = hours.parse::<i64>().ok()? * HOUR + minutes.parse::<i64>().ok()? * MINUTE;
+            (
+                &time[..at],
+                if &time[at..=at] == "-" {
+                    -offset
+                } else {
+                    offset
+                },
+            )
+        }
+    };
+    let (whole, fraction) = clock.split_once('.').unwrap_or((clock, ""));
+    let mut parts = whole.splitn(3, ':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+    if fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let nanos = format!("{fraction:0<9}").parse::<i64>().ok()?;
+    Some(day + hour * HOUR + minute * MINUTE + second * SECOND + nanos - offset)
+}
+
+/// `2015-01-31T14:30:00Z`: to the second, which is what RFC 3339 queries take.
+pub fn fmt_rfc3339(ts: Ts) -> String {
+    let seconds = ts.rem_euclid(DAY) / SECOND;
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{}T{hour:02}:{minute:02}:{second:02}Z", fmt_date(ts))
+}
+
 /// A bar's length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Interval {
@@ -167,5 +205,34 @@ mod tests {
             assert_eq!(Interval::parse(interval.name()), Some(interval));
             assert_eq!(Interval::from_nanos(interval.nanos()), Some(interval));
         }
+    }
+
+    #[test]
+    fn rfc3339_times_read_with_fractions_and_offsets() {
+        let at = parse_date("2021-02-22").unwrap() + 15 * HOUR + 51 * MINUTE + 44 * SECOND;
+        assert_eq!(parse_rfc3339("2021-02-22T15:51:44Z"), Some(at));
+        assert_eq!(
+            parse_rfc3339("2021-02-22T15:51:44.208Z"),
+            Some(at + 208_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339("2021-02-22T15:51:44.000000001Z"),
+            Some(at + 1)
+        );
+        assert_eq!(parse_rfc3339("2021-02-22T10:51:44-05:00"), Some(at));
+        assert_eq!(
+            parse_rfc3339("2021-02-22T17:21:44.5+01:30"),
+            Some(at + SECOND / 2)
+        );
+        for bad in [
+            "2021-02-22",
+            "2021-02-22T15:51Z",
+            "2021-02-22T15:51:44.1234567890Z",
+            "",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
+        assert_eq!(fmt_rfc3339(at + 999), "2021-02-22T15:51:44Z");
+        assert_eq!(parse_rfc3339(&fmt_rfc3339(at)), Some(at));
     }
 }
