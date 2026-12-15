@@ -12,7 +12,7 @@ if (missing.length) throw new Error(`crates/engine/src/stats.rs no longer has ${
 
 /** The coding agents besides Claude Code, not counting the plain terminal. */
 const AGENTS = facts.agents.length - 2;
-const desc = 'Quantika: a local-first, low-latency engine for algorithmic and agentic trading, in Rust. One event loop for research, backtests, tick replay and live execution on Binance spot and USDⓈ-M.';
+const desc = 'Quantika: a local-first, low-latency engine for algorithmic and agentic trading, in Rust. One event loop for research, backtests, tick replay and live execution on Binance spot and USDⓈ-M, and OANDA.';
 
 /** The capabilities: [box title, icon, heading, text, ASCII art]. */
 const FEATURES: [string, Icon, string, string, string][] = [
@@ -41,7 +41,7 @@ const FEATURES: [string, Icon, string, string, string][] = [
 <b class="r">✗</b> WarmingUp  <i>indicators not ready</i>
 <b class="r">■</b> Halted     <i>1,000 below the best</i>
 <i>--budget 25000 --max-drawdown 1000</i>`],
-  ['execution', 'plug', 'Live execution', 'Binance spot and USDⓈ-M futures: testnet, paper or mainnet, Ed25519 keys. A run starts from the account’s balances and positions, fetches bars it missed, and reconciles after every reconnect.', `<b class="a">●</b> live zscore · binance:BTCUSDT
+  ['execution', 'plug', 'Live execution', 'Binance spot and USDⓈ-M futures, testnet or mainnet, with Ed25519 keys; OANDA FX, metals and CFDs, practice or live; or paper. A run starts from the account’s balances and positions, fetches bars it missed, and reconciles after every reconnect.', `<b class="a">●</b> live zscore · binance:BTCUSDT
 <i>account</i>  synced from the venue
 <i>feed</i>     reconnected · 2 bars refilled
 <b class="g">✓</b> no fill counted twice`],
@@ -264,7 +264,7 @@ const footer = facts.footer.join('|');
 
 <section class="block" id="venues">
   <b class="ptitle"><span>07</span>venues &amp; data</b>
-  <header class="head"><h2>Every market.<br><em>One symbol.</em></h2><p>A symbol names its venue: <code>SPY</code> is Yahoo’s, <code>binance:BTCUSDT</code> Binance spot, <code>binance-usdm:BTCUSDT</code> its perpetual. History comes in with <code>quantika-cli fetch</code>; stocks, ETFs, indices, FX, futures and crypto, from 1-minute bars to weekly.</p></header>
+  <header class="head"><h2>Every market.<br><em>One symbol.</em></h2><p>A symbol names its venue: <code>SPY</code> is Yahoo’s, <code>binance:BTCUSDT</code> Binance spot, <code>binance-usdm:BTCUSDT</code> its perpetual, <code>oanda:EUR_USD</code> OANDA’s. History comes in with <code>quantika-cli fetch</code>; stocks, ETFs, indices, FX, futures and crypto, from 1-minute bars to weekly.</p></header>
   <div class="venues">
     {facts.venues.map((v) => (
       <div class={`venue${v.here ? '' : ' planned'}`} data-reveal><span class="st">{v.here ? '● live' : '○ next'}</span><b>{v.name}</b>{v.prefix ? <code>{v.prefix}:SYMBOL</code> : v.here ? <code>SYMBOL</code> : null}<p>{v.does}</p></div>
