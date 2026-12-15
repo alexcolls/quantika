@@ -53,7 +53,8 @@ last record, from a crash mid-append, is left out on read and cut off on the nex
 Every live run records the quotes and trades its feed receives, so `backtest --ticks` can replay
 what the engine actually saw ([Live trading](./live.md#replaying-a-run)). Testnet ticks go under the
 venue's name with `-testnet` after it (`binance-testnet`, `binance-usdm-testnet`), apart from the
-market's.
+market's. OANDA's go under `oanda` whether the run is on practice or live, as practice is priced
+like live. OANDA has no public trades, so its ticks are quotes only.
 
 ```text
 header   bytes 0..8    magic "QKTICK01"
@@ -97,6 +98,7 @@ day.
 | `SYMBOL` | Yahoo Finance | `SPY`, `^GSPC`, `EURUSD=X`, `GC=F`, `BTC-USD` |
 | `binance:SYMBOL` | Binance spot | `binance:BTCUSDT` |
 | `binance-usdm:SYMBOL` | Binance USDⓈ-M futures | `binance-usdm:BTCUSDT` |
+| `oanda:INSTRUMENT` | OANDA: FX, metals and CFDs | `oanda:EUR_USD`, `oanda:XAU_USD` |
 
 ## What `fetch` does
 
@@ -121,3 +123,10 @@ keeps it:
 inside the request weight, so a year of minutes takes a few minutes. Intraday series start 30 days
 back the first time unless `--from` says otherwise. Each instrument's tick, lot and currency come
 from the exchange's own description of it.
+
+**OANDA** history comes from its v20 candles, mid prices, 5000 a request, through the practice
+account's token if `QUANTIKA_OANDA_PRACTICE_TOKEN` is set, else the live one's
+([Live trading](./live.md#oanda)). Days start at midnight UTC and weeks on Mondays, as Binance's
+do, and a bar's volume is how many prices it had. Intraday series start 30 days back the first
+time. Tick, lot and currency come from the account's description of the instrument: the currency
+is the quote's, `USD` for `EUR_USD`.
