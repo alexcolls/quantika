@@ -368,15 +368,15 @@ pub const COMMANDS: &[Command] = &[
     ),
     keys(
         "Monitor: the chart's next timeframe",
-        "→",
+        "]",
         Pane(Focus::Monitor),
-        &[(ArrowRight, NONE)],
+        &[(Char(']'), NONE)],
     ),
     keys(
         "Monitor: the chart's previous timeframe",
-        "←",
+        "[",
         Pane(Focus::Monitor),
-        &[(ArrowLeft, NONE)],
+        &[(Char('['), NONE)],
     ),
     keys(
         "Monitor: line or candles",
