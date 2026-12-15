@@ -7,6 +7,7 @@ mod explorer;
 mod git;
 mod keymap;
 mod live;
+mod media;
 mod modal;
 mod monitor;
 mod session;
@@ -262,6 +263,8 @@ fn tui(folder: Option<String>) -> Result<(), String> {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
+        // Also asks the terminal, so before anything reads input: the welcome and the input thread.
+        media::init();
         let root = match start {
             Some(root) => Ok(Some(root)),
             None => welcome::run(terminal, &config),
