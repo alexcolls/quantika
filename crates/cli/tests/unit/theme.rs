@@ -70,27 +70,8 @@ fn themes_have_their_own_names_and_gradients_are_themes_the_window_lacks() {
 
 /// `color` as the themes' palette has it.
 fn hex(color: Color) -> String {
-    let index = match color {
-        Color::Rgb(r, g, b) => return format!("#{r:02X}{g:02X}{b:02X}"),
-        Color::Black => 0,
-        Color::Red => 1,
-        Color::Green => 2,
-        Color::Yellow => 3,
-        Color::Blue => 4,
-        Color::Magenta => 5,
-        Color::Cyan => 6,
-        Color::Gray => 7,
-        Color::DarkGray => 8,
-        Color::LightRed => 9,
-        Color::LightGreen => 10,
-        Color::LightYellow => 11,
-        Color::LightBlue => 12,
-        Color::LightMagenta => 13,
-        Color::LightCyan => 14,
-        Color::White => 15,
-        other => panic!("{other:?} isn't in the palette"),
-    };
-    PALETTE[index].to_owned()
+    let [r, g, b] = pixel(color);
+    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 /// WCAG's contrast ratio, from 1 (none) to 21 (black on white).
