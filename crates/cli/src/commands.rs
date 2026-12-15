@@ -271,17 +271,20 @@ fn common_currency(found: &[(i64, Instrument)]) -> String {
     }
 }
 
-/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
-pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
-    let mut spec = parse_spec(words)?;
-    let entry = strategy(&spec.strategy)?;
+/// The catalog's instruments `spec`'s symbols name, then the rates of their other currencies
+/// to its base, which they set if it has none, with the rates' numbers. Rates the catalog
+/// lacks are fetched, which `notes` says.
+#[allow(clippy::type_complexity)]
+fn priced(
+    catalog: &Catalog,
+    spec: &mut Spec,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<(i64, Instrument)>, Vec<(String, InstrumentId)>), String> {
     let interval = spec.interval;
-    let mut notes = Vec::new();
     let mut found = instruments(catalog, &spec.symbols, interval)?;
     if spec.config.base.is_empty() {
         spec.config.base = common_currency(&found);
     }
-    let traded = found.len();
     // Each other currency's rate to the base, fetched if need be.
     let mut fx = Vec::new();
     let mut currencies: Vec<String> = found.iter().map(|(_, i)| i.currency.clone()).collect();
@@ -305,6 +308,27 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
         fx.push((currency, InstrumentId(found.len() as u32)));
         found.push(pair);
     }
+    Ok((found, fx))
+}
+
+/// `found`'s instruments, numbered as they come.
+fn numbered(found: Vec<(i64, Instrument)>) -> Vec<Instrument> {
+    (found.into_iter().enumerate())
+        .map(|(i, (_, instrument))| Instrument {
+            id: InstrumentId(i as u32),
+            ..instrument
+        })
+        .collect()
+}
+
+/// Runs the backtest `words` describe over the catalog's bars, and keeps it.
+pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
+    let mut spec = parse_spec(words)?;
+    let entry = strategy(&spec.strategy)?;
+    let interval = spec.interval;
+    let mut notes = Vec::new();
+    let traded = spec.symbols.len();
+    let (found, fx) = priced(catalog, &mut spec, &mut notes)?;
 
     // A replay of ticks spans the days recorded, unless told otherwise, and the bars before it
     // warm the strategy up.
@@ -357,15 +381,9 @@ pub fn backtest(catalog: &Catalog, words: &[String]) -> Result<Ran, String> {
             &bars[start..end.max(start)]
         })
         .collect();
-    let instruments: Vec<Instrument> = (found.into_iter().enumerate())
-        .map(|(i, (_, instrument))| Instrument {
-            id: InstrumentId(i as u32),
-            ..instrument
-        })
-        .collect();
     let setup = Setup {
         traded: (0..traded as u32).map(InstrumentId).collect(),
-        instruments,
+        instruments: numbered(found),
         series,
         interval,
         fx,
@@ -496,12 +514,7 @@ pub fn live(
         })
         .collect();
     let warm: usize = series.iter().map(|bars| bars.len()).sum();
-    let instruments: Vec<Instrument> = (found.into_iter().enumerate())
-        .map(|(i, (_, instrument))| Instrument {
-            id: InstrumentId(i as u32),
-            ..instrument
-        })
-        .collect();
+    let instruments = numbered(found);
     let setup = Setup {
         traded: (0..instruments.len() as u32).map(InstrumentId).collect(),
         instruments,
