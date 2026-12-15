@@ -42,12 +42,8 @@ pub enum Then {
     Watch,
     /// `SYMBOL [interval] [from]` to fetch into the catalog.
     Fetch,
-    /// A backtest's command line, to run.
-    Backtest,
     /// A symbol to chart in a new Monitor tab.
     Chart,
-    /// A live run's command line, to start.
-    Live,
     /// `yes`, to start a live run that trades real money.
     Mainnet,
     DeleteRun(i64),
@@ -200,6 +196,8 @@ pub enum Modal {
         /// For a footer popover, the button it opens above. `None` centers it.
         anchor: Option<Rect>,
     },
+    /// A backtest's or a live run's form.
+    Form(Box<crate::form::Form>),
     /// The Project popover's shell, and the folder it is in, which Ctrl+O opens as the project.
     Shell {
         term: Box<Term>,
@@ -626,6 +624,10 @@ pub fn draw_modal(
         } => return draw_popover(frame, modal, is_set, tabs, tiles),
         // Drawn by `draw_shell`, which changes its size.
         Modal::Shell { .. } => return (Rect::default(), TabHits::default(), TabHits::default()),
+        Modal::Form(form) => {
+            let (area, rows) = crate::form::draw(frame, form);
+            return (area, rows, TabHits::default());
+        }
         _ => {}
     }
     let screen = frame.area();
@@ -638,7 +640,7 @@ pub fn draw_modal(
     let (title, list_rows) = match modal {
         Modal::Input { title, .. } | Modal::Confirm { title, .. } => (title, 0),
         Modal::Pick { title, shown, .. } => (title, shown.len().clamp(1, 14) as u16 + 1),
-        Modal::Shell { .. } => unreachable!("returned above"),
+        Modal::Shell { .. } | Modal::Form(_) => unreachable!("returned above"),
     };
     // F1's list draws its commands' keys as keycaps.
     let keycaps = matches!(
@@ -695,7 +697,7 @@ pub fn draw_modal(
         return (area, TabHits(hits), TabHits::default()); // Too small to show anything inside the border.
     }
     match modal {
-        Modal::Shell { .. } => {}
+        Modal::Shell { .. } | Modal::Form(_) => {}
         Modal::Confirm { .. } => {
             frame.render_widget(Paragraph::new("y yes    n no"), inner);
         }
