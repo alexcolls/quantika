@@ -231,7 +231,7 @@ fn strategy(name: &str) -> Result<&'static quantika_strategies::Entry, String> {
 }
 
 /// The catalog's instruments `symbols` name, with their `interval` series.
-fn instruments(
+pub fn instruments(
     catalog: &Catalog,
     symbols: &[String],
     interval: Interval,

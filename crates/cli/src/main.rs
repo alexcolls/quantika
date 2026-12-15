@@ -5,6 +5,7 @@ mod chart;
 mod claude;
 mod commands;
 mod explorer;
+mod form;
 mod git;
 mod keymap;
 mod live;
