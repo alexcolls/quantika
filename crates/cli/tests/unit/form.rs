@@ -59,7 +59,10 @@ fn a_spec_goes_into_its_fields_and_comes_back_as_the_same_words() {
         test.words(),
         words("sma_cross --symbols binance:BTCUSDT --interval 1m")
     );
+    // --paper: Quantika's own simulator.
     let live = Form::new(Kind::Live, "sma_cross --symbols binance:BTCUSDT --paper");
+    let mode = live.fields.iter().find(|field| field.part == Part::Mode);
+    assert_eq!(mode.map(Field::value), Some("Simulator"));
     assert!(!live.more);
     assert_eq!(
         live.words(),
