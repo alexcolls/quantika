@@ -13,6 +13,7 @@ quantika-engine.workspace = true
 base64ct.workspace = true
 ed25519-dalek.workspace = true
 futures-util.workspace = true
+ibapi.workspace = true
 k256.workspace = true
 serde_json.workspace = true
 sha3.workspace = true
