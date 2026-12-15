@@ -704,14 +704,13 @@ impl App {
                 )
             }
             Popover::Actions => {
-                let hidden = &self.explorer.actions()[self.explorer.actions_shown()..];
-                let items = (hidden.iter())
+                let (actions, shown, tab) = self.pane_actions();
+                let items = (actions[shown..].iter())
                     .map(|(title, _)| {
                         let (key, label) = title.split_once(' ').unwrap_or((title, ""));
                         keymap::row(label, key)
                     })
                     .collect();
-                let tab = explorer::TABS[self.explorer.tab];
                 (format!("More in {tab}"), items)
             }
         };
@@ -1257,11 +1256,31 @@ impl App {
         if let Some(&(_, rect)) = footer {
             return Some(rect);
         }
-        if self.focus != Focus::Explorer {
-            return None;
+        let hits = match self.focus {
+            Focus::Explorer => &self.explorer.actions,
+            Focus::Monitor => &self.monitor.actions,
+            Focus::Terminal => return None,
+        };
+        let (actions, ..) = self.pane_actions();
+        let index = (actions.iter()).position(|&(_, code)| code == key.code)?;
+        hits.rect(index)
+    }
+
+    /// The focused pane's actions, how many its row shows, and the name of where they are, for
+    /// the popover of those that didn't fit. The Explorer's when the Terminal has the focus.
+    fn pane_actions(&self) -> (&'static [(&'static str, KeyCode)], usize, &'static str) {
+        match self.focus {
+            Focus::Monitor => (
+                self.monitor.actions(),
+                self.monitor.actions_shown(),
+                "Monitor",
+            ),
+            Focus::Explorer | Focus::Terminal => (
+                self.explorer.actions(),
+                self.explorer.actions_shown(),
+                explorer::TABS[self.explorer.tab],
+            ),
         }
-        let index = (self.explorer.actions().iter()).position(|&(_, code)| code == key.code)?;
-        self.explorer.actions.rect(index)
     }
 
     fn set_focus(&mut self, pane: Focus) {
@@ -1391,6 +1410,7 @@ impl App {
             }
             Cmd::StartLive => self.go_live(false),
             Cmd::StopLive => self.message = Some(self.monitor.stop_live()),
+            Cmd::More => self.open_popover(Popover::Actions),
         }
     }
 
@@ -1714,18 +1734,25 @@ impl App {
         else {
             return;
         };
-        // The actions that didn't fit the Explorer's row, after those that did.
+        // The actions that didn't fit the focused pane's row, after those that did.
         if matches!(then, Then::Popover(Popover::Actions)) {
-            let shown_actions = self.explorer.actions_shown();
+            let (actions, shown_actions, _) = self.pane_actions();
             let picked = shown.get(*selected).map(|&row| shown_actions + row);
             if let Some(Modal::Pick { anchor, .. }) = self.modal.take() {
                 self.anchor = self.anchor.or(anchor);
             }
-            if let Some(&(_, code)) = picked.and_then(|index| self.explorer.actions().get(index)) {
-                let cmd = self
-                    .explorer
-                    .on_key(KeyEvent::new(code, KeyModifiers::NONE));
-                self.explorer_cmd(cmd);
+            if let Some(&(_, code)) = picked.and_then(|index| actions.get(index)) {
+                let key = KeyEvent::new(code, KeyModifiers::NONE);
+                match self.focus {
+                    Focus::Monitor => {
+                        let cmd = self.monitor.on_key(key);
+                        self.monitor_cmd(cmd);
+                    }
+                    _ => {
+                        let cmd = self.explorer.on_key(key);
+                        self.explorer_cmd(cmd);
+                    }
+                }
             }
             return;
         }
@@ -2082,7 +2109,10 @@ impl App {
                     self.selection = None;
                 }
             }
-            Some(Focus::Monitor) => self.monitor.on_mouse(mouse),
+            Some(Focus::Monitor) => {
+                let cmd = self.monitor.on_mouse(mouse);
+                self.monitor_cmd(cmd);
+            }
             None => {}
         }
     }
