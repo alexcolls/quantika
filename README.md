@@ -131,7 +131,16 @@ Right-click a Terminal or Monitor tab for its menu: a new tab, reopen the tab cl
 The footer is the app's menu: Project, Keys, Runs (new backtest, live run, every past run),
 Claude (the model and effort new tabs start with), Skills, Layout, Theme (21 themes, Quantika
 Steel until another is picked) and Stats (what the data home holds on disk, ticks included, and
-what the machine and Quantika use), then the project's git branch and changes. `F1` lists every command and its keys. `quantika` is the same app in a WezTerm window of its own, a project per tab.
+what the machine and Quantika use), then the project's git branch and changes. `F1` lists every command and its keys. Terminal tabs show the git branch after the
+directory in zsh and bash prompts.
+
+`quantika` is the same app in a WezTerm window of its own, a project per tab. With more than one
+tab, quantika-cli draws the window's tabs on its top row, each with what its agents are doing.
+Right-click one for its menu, drag it to move it, middle-click it to close it, or use
+Ctrl+Shift+T/R/D/W (new, reopen the last closed, duplicate, close) and Alt+R to rename. The
+window keeps its tabs: opened from its icon, it reopens them, and Ctrl+Q asks whether to quit
+one tab or all of them. AltGr tapped then 1–9 or ←/→ switches tabs, and Alt+Enter fills the
+screen.
 
 ## Venues and data
 
