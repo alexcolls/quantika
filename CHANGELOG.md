@@ -4,6 +4,19 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.9.0](https://github.com/nexow-ai/quantika/compare/v0.8.1...v0.9.0) (2026-12-15)
+
+### Features
+
+* **cli:** fetch, chart and trade hyperliquid: symbols ([87f3d87](https://github.com/nexow-ai/quantika/commit/87f3d87c6fa312d0d39205b8c78753756279ba36))
+* **data:** add Hyperliquid perpetuals' bars and live feed ([adb37a4](https://github.com/nexow-ai/quantika/commit/adb37a42839ba0a696a0acd27c5d6e2172b34886))
+* **exec:** trade Hyperliquid perpetuals ([c233406](https://github.com/nexow-ai/quantika/commit/c2334065366d20912f2ed9301d80b3a5cba6564e))
+
+### Code Refactoring
+
+* **data:** share the missed-bar catch-up between live feeds ([2f49432](https://github.com/nexow-ai/quantika/commit/2f4943236883671fadb2a1aa3aeef23846970e89))
+* **exec:** share account reconciliation between venues ([58c7f73](https://github.com/nexow-ai/quantika/commit/58c7f73289beb9067e81b6120e23933d4ca24f4b))
+
 ## [0.8.1](https://github.com/nexow-ai/quantika/compare/v0.8.0...v0.8.1) (2026-12-14)
 
 ### Bug Fixes
