@@ -22,13 +22,13 @@ use quantika_data::{Catalog, FillRow, RunInfo};
 use quantika_engine::stats;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState, Wrap};
 use serde_json::{Value, json};
 
 use crate::app::Event;
-use crate::chart::{self, Plot};
+use crate::chart::{self, Mark, Plot, Series};
 use crate::commands;
 use crate::live::{Run, Update};
 use crate::media::{self, Shown};
@@ -68,6 +68,8 @@ pub enum Tab {
         view: View,
     },
     Run(i64),
+    /// Every run, to sort and compare.
+    Runs,
     Live,
     /// An OANDA account's positions, trades and orders.
     Oanda(Env),
@@ -80,6 +82,7 @@ impl Tab {
                 symbol, timeframe, ..
             } => format!("{} {symbol} {}", index + 1, TIMEFRAMES[*timeframe].0),
             Tab::Run(id) => format!("{} run #{id}", index + 1),
+            Tab::Runs => format!("{} runs", index + 1),
             Tab::Live => format!("{} live", index + 1),
             Tab::Oanda(env) => format!("{} oanda {}", index + 1, env.name()),
         }
@@ -140,17 +143,6 @@ impl View {
     }
 }
 
-/// What a chart's picture was drawn from, to draw it again only when one of them changes.
-#[derive(PartialEq)]
-struct Drawn {
-    key: Key,
-    candles: bool,
-    last: Option<Bar>,
-    window: (usize, usize),
-    cursor: Option<usize>,
-    pixels: (u32, u32),
-}
-
 /// What a key or click in the Monitor asks of the app.
 pub enum Cmd {
     None,
@@ -179,8 +171,75 @@ struct Bars {
 }
 
 type Key = (String, Interval);
-/// A run tab's run, equity curve and fills.
-type RunView = (i64, Vec<(Ts, f64)>, Vec<FillRow>);
+
+/// A run tab's data, read from the catalog when it shows.
+struct RunView {
+    id: i64,
+    equity: Vec<(Ts, f64)>,
+    fills: Vec<FillRow>,
+    /// Its first symbol, as the command line names it, and its bars over the run, if the
+    /// catalog has them.
+    symbol: String,
+    bars: Vec<Bar>,
+}
+
+impl RunView {
+    fn read(catalog: &Catalog, run: &RunInfo) -> RunView {
+        let words: Vec<String> = run.spec.split_whitespace().map(str::to_owned).collect();
+        let spec = commands::parse_spec(&words).ok();
+        let symbol = (spec.as_ref())
+            .and_then(|spec| spec.symbols.first().cloned())
+            .unwrap_or_default();
+        let bars = spec.and_then(|spec| {
+            let (venue, name) = commands::split_symbol(&symbol).ok()?;
+            let (id, _) = catalog.instrument(name, venue).ok()??;
+            let series = catalog.open_series(id, spec.interval).ok()?;
+            let bars = series.bars();
+            let from = bars.partition_point(|bar| bar.ts < run.from);
+            let to = bars.partition_point(|bar| bar.ts <= run.to);
+            Some(bars[from..to].to_vec())
+        });
+        RunView {
+            id: run.id,
+            equity: catalog.run_equity(run.id).unwrap_or_default(),
+            fills: catalog.run_fills(run.id).unwrap_or_default(),
+            symbol,
+            bars: bars.unwrap_or_default(),
+        }
+    }
+}
+
+/// A picture of lines with its labels, for [`Monitor::draw_lines`].
+struct Lines<'a> {
+    /// The row over it, if it has one.
+    title: Option<Line<'static>>,
+    series: Vec<Series>,
+    marks: Vec<Mark>,
+    /// How a value down its right reads.
+    label: &'a dyn Fn(f64) -> String,
+    /// Which of the pictures it is, and what it shows, to draw it again only when that changes.
+    slot: usize,
+    key: String,
+}
+
+/// The Runs tab's columns it sorts by, each with its metric: the newest first, else the best.
+const SORTS: [(&str, &str); 5] = [
+    ("#", ""),
+    ("return", "total_return"),
+    ("sharpe", "sharpe"),
+    ("max dd", "max_drawdown"),
+    ("trades", "trades"),
+];
+
+/// The colors of the runs compared on the Runs tab, in the order they were marked.
+const COMPARED: [Color; 6] = [
+    Color::Cyan,
+    Color::Yellow,
+    Color::Magenta,
+    Color::LightBlue,
+    Color::LightGreen,
+    Color::LightRed,
+];
 
 #[derive(Default)]
 pub struct Monitor {
@@ -194,7 +253,7 @@ pub struct Monitor {
     pending: HashSet<Key>,
     /// Why a fetch failed, and when, to try again after [`REFRESH`] rather than every second.
     failed: HashMap<Key, (String, Instant)>,
-    /// The run tab's equity curve and fills, read from the catalog when it shows.
+    /// The run tab's data, read from the catalog when it shows.
     run: Option<RunView>,
     /// The live run attached to, and the stream to send it `stop` on while it runs.
     pub live: Option<Run>,
@@ -203,14 +262,25 @@ pub struct Monitor {
     pub live_spec: String,
     /// The tab a press on the tab row picked up, to drop on another.
     dragging: Option<usize>,
-    /// The active chart's picture, and what it was drawn from.
-    picture: Option<(Drawn, Shown)>,
+    /// The pictures shown, each with what it was drawn from, to draw it again only when that
+    /// changes: a chart's or a run's prices, then a run's or the live run's equity, or the runs
+    /// compared, then a run's drawdown.
+    pictures: [Option<(String, Shown)>; 3],
     /// Where the active chart's bars were drawn, the first shown and how many, for clicks; and
     /// how many it has and the columns they had, for its keys.
     plot: Option<(Rect, usize, usize)>,
     chart_size: (usize, usize),
     /// The tabs that closed, the last last, for Alt+Shift+T.
     closed: Vec<Tab>,
+    /// The Runs tab: the column its rows are sorted by, the row selected and the runs marked to
+    /// compare, in the order they were; their equity curves; and the runs in the order their
+    /// rows were drawn, and where, for keys and clicks.
+    sort: usize,
+    selected: usize,
+    marked: Vec<i64>,
+    curves: HashMap<i64, Vec<(Ts, f64)>>,
+    order: Vec<i64>,
+    rows: TabHits,
     /// The OANDA account tabs', practice's and live's.
     oanda: [oanda::View; 2],
 }
@@ -220,7 +290,7 @@ impl Monitor {
     pub fn open_chart(&mut self, symbol: &str, timeframe: Option<usize>) {
         let found = self.tabs.iter().position(|tab| match tab {
             Tab::Chart { symbol: s, .. } => s == symbol,
-            Tab::Run(_) | Tab::Live | Tab::Oanda(_) => false,
+            _ => false,
         });
         let at = found.unwrap_or_else(|| {
             self.tabs.push(Tab::Chart {
@@ -239,6 +309,10 @@ impl Monitor {
 
     pub fn open_run(&mut self, id: i64) {
         self.open(Tab::Run(id));
+    }
+
+    pub fn open_runs(&mut self) {
+        self.open(Tab::Runs);
     }
 
     pub fn open_live(&mut self) {
@@ -383,6 +457,7 @@ impl Monitor {
                     "candles": candles,
                 }),
                 Tab::Run(id) => json!({"run": id}),
+                Tab::Runs => json!({"runs": true}),
                 Tab::Live => json!({"live": true}),
                 Tab::Oanda(env) => json!({"oanda": env.name()}),
             })
@@ -398,6 +473,9 @@ impl Monitor {
                 }
                 if tab["live"] == true {
                     return Some(Tab::Live);
+                }
+                if tab["runs"] == true {
+                    return Some(Tab::Runs);
                 }
                 if let Some(env) = tab["oanda"].as_str() {
                     return Env::parse(env).map(Tab::Oanda);
@@ -422,7 +500,7 @@ impl Monitor {
             Tab::Chart {
                 symbol, timeframe, ..
             } => Some((symbol.clone(), TIMEFRAMES[*timeframe].1)),
-            Tab::Run(_) | Tab::Live | Tab::Oanda(_) => None,
+            _ => None,
         }
     }
 
@@ -511,6 +589,11 @@ impl Monitor {
                 ("r Refresh", Char('r')),
             ],
             Some(Tab::Run(_)) => &[("e Edit", Char('e')), ("x Delete", Char('x'))],
+            Some(Tab::Runs) => &[
+                ("↵ Open", Enter),
+                ("␣ Compare", Char(' ')),
+                ("s Sort", Char('s')),
+            ],
             Some(Tab::Live) => &[
                 ("e Edit", Char('e')),
                 ("↵ Start", Enter),
@@ -530,8 +613,9 @@ impl Monitor {
 
     /// Shift+←/→ switch tabs. On a chart `[`/`]` change its timeframe, `c` its kind and `r`
     /// fetch it again, ←/→ move its cursor (Esc hides it), `+`/`-` zoom, PgUp/PgDn scroll and
-    /// Home/End go to its oldest and newest bars. `e` and `x` work the run; `e`, Enter and `s`
-    /// the live run; ↑/↓, `x` and `r` an OANDA account.
+    /// Home/End go to its oldest and newest bars. `e` and `x` work the run. On the runs ↑/↓
+    /// select one, Enter opens it, Space marks it to compare and `s` sorts by the next column.
+    /// `e`, Enter and `s` work the live run; ↑/↓, `x` and `r` an OANDA account.
     pub fn on_key(&mut self, key: KeyEvent) -> Cmd {
         match (key.modifiers, key.code) {
             (KeyModifiers::SHIFT, KeyCode::Left) => self.cycle(-1),
@@ -569,6 +653,31 @@ impl Monitor {
                     KeyCode::Char('x') | KeyCode::Delete => return Cmd::DeleteRun(*id),
                     _ => {}
                 },
+                Some(Tab::Runs) => {
+                    let id = self.order.get(self.selected).copied();
+                    match code {
+                        KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+                        KeyCode::Down => {
+                            let last = self.order.len().saturating_sub(1);
+                            self.selected = (self.selected + 1).min(last);
+                        }
+                        KeyCode::Char('s') => self.sort = (self.sort + 1) % SORTS.len(),
+                        KeyCode::Char(' ') => {
+                            if let Some(id) = id {
+                                match self.marked.iter().position(|marked| *marked == id) {
+                                    Some(at) => drop(self.marked.remove(at)),
+                                    None => self.marked.push(id),
+                                }
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if let Some(id) = id {
+                                self.open_run(id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Some(Tab::Live) => match code {
                     KeyCode::Char('e') => return Cmd::EditLive,
                     KeyCode::Enter | KeyCode::Char('r') => return Cmd::StartLive,
@@ -604,6 +713,16 @@ impl Monitor {
                     view.cursor = Some(start + at.min(count.saturating_sub(1)));
                 }
                 _ => {}
+            }
+            return Cmd::None;
+        }
+        // A click selects a run's row, and a click on the selected one opens it.
+        if let (MouseEventKind::Down(MouseButton::Left), Some(row)) =
+            (mouse.kind, self.rows.at(mouse.column, mouse.row))
+        {
+            match (row == self.selected, self.order.get(row)) {
+                (true, Some(&id)) => self.open_run(id),
+                _ => self.selected = row,
             }
             return Cmd::None;
         }
@@ -666,7 +785,7 @@ impl Monitor {
         let (line, hits) = tab_line(&titles, &[], self.active, tabs);
         self.hits = hits;
         frame.render_widget(Paragraph::new(line), tabs);
-        self.plot = None;
+        (self.plot, self.rows) = (None, TabHits::default());
         match self.tabs[self.active].clone() {
             Tab::Chart {
                 symbol,
@@ -675,6 +794,7 @@ impl Monitor {
                 view,
             } => self.draw_chart(frame, body, &symbol, timeframe, candles, view),
             Tab::Run(id) => self.draw_run(frame, body, catalog, runs, id),
+            Tab::Runs => self.draw_runs(frame, body, catalog, runs),
             Tab::Live => self.draw_live(frame, body),
             Tab::Oanda(env) => self.oanda[env as usize].draw(frame, body, env),
         }
@@ -784,34 +904,19 @@ impl Monitor {
 
         // The picture, drawn again only when what it shows changed.
         let range = chart::range(shown);
-        let (width, height) = media::cell_size();
-        let pixels = (
-            u32::from(picture.width) * u32::from(width),
-            u32::from(picture.height) * u32::from(height),
-        );
-        let drawn = Drawn {
-            key,
+        let drawn = format!("chart {key:?} {candles} {last:?} {start} {count} {cursor:?}");
+        let candles = Plot {
+            bars: shown,
             candles,
-            last: Some(*last),
-            window: (start, count),
-            cursor,
-            pixels,
+            cursor: cursor.map(|at| at - start),
+            range,
         };
-        if self.picture.as_ref().is_none_or(|(was, _)| *was != drawn) {
-            let plot = Plot {
-                bars: shown,
-                candles,
-                cursor: cursor.map(|at| at - start),
-                range,
-            };
-            // ponytail: draws and sends the whole picture again on each change; keep a picture
-            // of the bars and draw only the cursor over it if moving it gets slow.
-            self.picture = chart::render(&plot, pixels.0, pixels.1)
-                .map(|image| (drawn, Shown::new(image::DynamicImage::ImageRgba8(image))));
-        }
-        if let Some((_, shown)) = &mut self.picture {
-            media::draw(frame, picture, shown);
-        }
+        // ponytail: draws and sends the whole picture again on each change; keep a picture
+        // of the bars and draw only the cursor over it if moving it gets slow.
+        let pixels = self.picture(frame, picture, (0, drawn), |width, height| {
+            chart::render(&candles, width, height)
+        });
+        let (_, height) = media::cell_size();
         self.plot = Some((picture, start, count));
 
         // Prices down the right, on every few rows of the prices' part, and the last one.
@@ -854,6 +959,9 @@ impl Monitor {
         }
     }
 
+    /// A run: its numbers, then its first symbol's prices with the fills marked, its equity
+    /// beside holding that symbol and its drawdown, with the fills on the right when there's
+    /// room, else under them.
     fn draw_run(
         &mut self,
         frame: &mut Frame,
@@ -862,17 +970,16 @@ impl Monitor {
         runs: &[RunInfo],
         id: i64,
     ) {
+        let muted = Style::new().fg(MUTED);
         let Some(run) = runs.iter().find(|run| run.id == id) else {
-            let gone = Paragraph::new(format!("Run #{id} isn't in the catalog any more."))
-                .style(Style::new().fg(MUTED));
-            return frame.render_widget(gone, area);
+            let gone = Paragraph::new(format!("Run #{id} isn't in the catalog any more."));
+            return frame.render_widget(gone.style(muted), area);
         };
-        if self.run.as_ref().is_none_or(|(shown, ..)| *shown != id) {
-            let equity = catalog.run_equity(id).unwrap_or_default();
-            let fills = catalog.run_fills(id).unwrap_or_default();
-            self.run = Some((id, equity, fills));
+        if self.run.as_ref().is_none_or(|view| view.id != id) {
+            self.run = Some(RunView::read(catalog, run));
         }
-        let Some((_, equity, fills)) = &self.run else {
+        // Out while drawing, which needs the rest of the Monitor.
+        let Some(view) = self.run.take() else {
             return;
         };
         let metric = |name: &str| {
@@ -880,77 +987,174 @@ impl Monitor {
                 .find(|(n, _)| n == name)
                 .map_or(f64::NAN, |m| m.1)
         };
-        let half = run.metrics.len().div_ceil(2) as u16;
-        // The fills beside the numbers when there's room for both, else under the drawdown.
-        let wide = area.width >= 58 + 52;
-        let [top, curve, drawdown, below] = Layout::vertical([
-            Constraint::Length(half + 2),
-            Constraint::Min(6),
-            Constraint::Length(8),
+
+        // The four numbers that tell most, then the rest in as many columns as fit.
+        const KEY: [(&str, &str); 4] = [
+            ("Return", "total_return"),
+            ("Sharpe", "sharpe"),
+            ("Max drawdown", "max_drawdown"),
+            ("Trades", "trades"),
+        ];
+        let rest: Vec<_> = (run.metrics.iter())
+            .filter(|(name, _)| KEY.iter().all(|(_, key)| key != name))
+            .collect();
+        let columns = usize::from(area.width / 30).clamp(1, 4);
+        let grid = rest.len().div_ceil(columns) as u16;
+        let wide = area.width >= 70 + 54;
+        let [heading, key, numbers, _, body, fills] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(grid),
+            Constraint::Length(1),
+            Constraint::Min(0),
             Constraint::Length(if wide { 0 } else { 8 }),
         ])
         .areas(area);
-        let (numbers, trades) = match wide {
+        let (charts, fills) = match wide {
             true => {
-                let [numbers, trades] =
-                    Layout::horizontal([Constraint::Length(58), Constraint::Min(20)]).areas(top);
-                (numbers, trades)
+                let [charts, _, fills] = Layout::horizontal([
+                    Constraint::Min(0),
+                    Constraint::Length(2),
+                    Constraint::Length(52),
+                ])
+                .areas(body);
+                (charts, fills)
             }
-            false => (top, below),
+            false => (body, fills),
         };
 
-        let pairs: Vec<_> = (run.metrics.iter())
-            .map(|(name, value)| (name.replace('_', " "), stats::format(name, *value)))
-            .collect();
-        let (left, right) = pairs.split_at(half as usize);
-        let rows = (0..left.len()).map(|i| {
-            let cell = |pair: Option<&(String, String)>| match pair {
-                Some((name, value)) => [
-                    Cell::from(Span::styled(name.clone(), Style::new().fg(MUTED))),
-                    Cell::from(Line::from(value.clone()).right_aligned()),
-                ],
-                None => [Cell::from(""), Cell::from("")],
+        let title = Line::from(vec![
+            Span::raw(format!("#{} ", run.id)),
+            Span::styled(
+                format!(
+                    "· {} to {} · {}",
+                    fmt_date(run.from),
+                    fmt_date(run.to),
+                    run.spec
+                ),
+                muted,
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(title), heading);
+        let mut spans = Vec::new();
+        for (label, name) in KEY {
+            let value = metric(name);
+            let color = match name {
+                "total_return" | "sharpe" => ui::direction_color(value),
+                "max_drawdown" if value > 0.0 => FALL,
+                _ => ratatui::style::Color::Reset,
             };
-            let [a, b] = cell(left.get(i));
-            let [c, d] = cell(right.get(i));
-            Row::new([a, b, c, d])
+            spans.push(Span::styled(format!("{label} "), muted));
+            let bold = Style::new().fg(color).add_modifier(Modifier::BOLD);
+            spans.push(Span::styled(stats::format(name, value), bold));
+            spans.push(Span::raw("    "));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), key);
+        let rows = (0..usize::from(grid)).map(|row| {
+            Row::new((0..columns).flat_map(
+                |column| match rest.get(column * usize::from(grid) + row) {
+                    Some((name, value)) => [
+                        Cell::from(Span::styled(name.replace('_', " "), muted)),
+                        Cell::from(Line::from(stats::format(name, *value)).right_aligned()),
+                    ],
+                    None => [Cell::from(""), Cell::from("")],
+                },
+            ))
         });
-        let title = format!(
-            " #{} · {} to {} ",
-            run.id,
-            fmt_date(run.from),
-            fmt_date(run.to)
-        );
-        let table = Table::new(rows, [18, 9, 17, 9].map(Constraint::Length))
-            .column_spacing(1)
-            .block(ui::block(title));
-        frame.render_widget(table, numbers);
+        let widths = [Constraint::Length(17), Constraint::Length(10)].repeat(columns);
+        frame.render_widget(Table::new(rows, widths).column_spacing(2), numbers);
 
-        let rows = fills.iter().rev().map(|f| {
+        // The fills, newest first.
+        let [fills_title, fills] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(fills);
+        let title = Paragraph::new(format!("Fills · {}", view.fills.len()));
+        frame.render_widget(title, fills_title);
+        let rows = view.fills.iter().rev().map(|f| {
             let color = if f.side == "buy" { RISE } else { FALL };
             Row::new([
-                Cell::from(fmt_date(f.ts)),
+                Cell::from(Span::styled(fmt_date(f.ts), muted)),
                 Cell::from(f.symbol.clone()),
                 Cell::from(Span::styled(f.side.clone(), Style::new().fg(color))),
                 Cell::from(Line::from(short(f.qty.to_f64())).right_aligned()),
                 Cell::from(Line::from(short(f.price.to_f64())).right_aligned()),
             ])
         });
-        let table = Table::new(rows, [10, 12, 4, 10, 11].map(Constraint::Length))
-            .block(ui::block(format!(" Fills · {} ", fills.len())));
-        frame.render_widget(table, trades);
+        let table = Table::new(rows, [10, 12, 4, 10, 11].map(Constraint::Length));
+        frame.render_widget(table, fills);
 
-        let points: Vec<(f64, f64)> = (equity.iter())
+        // The prices, if the catalog has them, then the equity and the drawdown.
+        let shares: &[u16] = match view.bars.is_empty() {
+            true => &[0, 3, 2],
+            false => &[4, 3, 2],
+        };
+        let [prices, equity, drawdown] =
+            Layout::vertical(shares.iter().map(|&share| Constraint::Fill(share))).areas(charts);
+        if !view.bars.is_empty() {
+            let closes = (view.bars.iter())
+                .map(|bar| (bar.ts as f64, bar.close.to_f64()))
+                .collect();
+            let marks = (view.fills.iter())
+                .filter(|fill| fill.symbol.eq_ignore_ascii_case(&view.symbol))
+                .map(|fill| Mark {
+                    x: fill.ts as f64,
+                    y: fill.price.to_f64(),
+                    buy: fill.side == "buy",
+                })
+                .collect();
+            let title = Line::from(vec![
+                Span::raw(format!("{} ", view.symbol)),
+                Span::styled("▲", Style::new().fg(RISE)),
+                Span::styled(" buys ", muted),
+                Span::styled("▼", Style::new().fg(FALL)),
+                Span::styled(" sells", muted),
+            ]);
+            let lines = Lines {
+                title: Some(title),
+                series: vec![Series {
+                    points: closes,
+                    color: Color::Gray,
+                    fill: false,
+                }],
+                marks,
+                label: &short,
+                slot: 0,
+                key: format!("run {id} prices"),
+            };
+            self.draw_lines(frame, prices, lines);
+        }
+
+        let color = ui::direction_color(metric("total_return"));
+        let points: Vec<(f64, f64)> = (view.equity.iter())
             .map(|&(ts, value)| (ts as f64, value))
             .collect();
-        let dates = match (equity.first(), equity.last()) {
-            (Some(first), Some(last)) => [fmt_date(first.0), fmt_date(last.0)],
-            _ => [String::new(), String::new()],
+        let mut series = vec![Series {
+            points: points.clone(),
+            color,
+            fill: true,
+        }];
+        let mut title = vec![
+            Span::raw("Equity "),
+            Span::styled("━ this run", Style::new().fg(color)),
+        ];
+        let held = benchmark(&view.equity, &view.bars);
+        if !held.is_empty() {
+            series.push(Series {
+                points: held,
+                color: MUTED,
+                fill: false,
+            });
+            title.push(Span::styled(format!("  ━ {} held", view.symbol), muted));
+        }
+        let lines = Lines {
+            title: Some(Line::from(title)),
+            series,
+            marks: Vec::new(),
+            label: &|value| format_price(value, 0),
+            slot: 1,
+            key: format!("run {id} equity"),
         };
-        let title = Line::from(format!(" Equity · {} ", run.spec));
-        let color = ui::direction_color(metric("total_return"));
-        let money = |v| format_price(v, 0);
-        ui::line(frame, curve, title, &points, color, money, dates.clone());
+        self.draw_lines(frame, equity, lines);
+
         let mut peak = f64::MIN;
         let under: Vec<(f64, f64)> = (points.iter())
             .map(|&(x, value)| {
@@ -963,21 +1167,244 @@ impl Monitor {
                 (x, down)
             })
             .collect();
-        let percent = |v| format!("{v:.1}%");
-        ui::line(
-            frame,
-            drawdown,
-            " Drawdown ".into(),
-            &under,
-            FALL,
-            percent,
-            dates,
+        let lines = Lines {
+            title: Some(Line::from("Drawdown")),
+            series: vec![Series {
+                points: under,
+                color: FALL,
+                fill: true,
+            }],
+            marks: Vec::new(),
+            label: &|value| format!("{value:.1}%"),
+            slot: 2,
+            key: format!("run {id} drawdown"),
+        };
+        self.draw_lines(frame, drawdown, lines);
+        self.run = Some(view);
+    }
+
+    /// Every run as a row, sorted by a column, and the equity of those marked to compare, in
+    /// percent, under them.
+    fn draw_runs(&mut self, frame: &mut Frame, area: Rect, catalog: &Catalog, runs: &[RunInfo]) {
+        let muted = Style::new().fg(MUTED);
+        if runs.is_empty() {
+            let hint = "No runs yet. Runs ▴ then New backtest… makes one.";
+            return frame.render_widget(Paragraph::new(hint).style(muted), area);
+        }
+        self.order = sorted(runs, self.sort);
+        self.selected = self.selected.min(self.order.len() - 1);
+        let order = &self.order;
+        self.marked.retain(|id| order.contains(id));
+        let compared = !self.marked.is_empty();
+        let [table, _, below] = Layout::vertical(match compared {
+            true => [
+                Constraint::Length((runs.len() as u16 + 1).min(area.height / 2)),
+                Constraint::Length(1),
+                Constraint::Min(0),
+            ],
+            false => [
+                Constraint::Min(0),
+                Constraint::Length(0),
+                Constraint::Length(1),
+            ],
+        })
+        .areas(area);
+        // The dates when there's room for them.
+        let dates = table.width >= 90;
+        let newest = if self.sort == 0 { "▼#" } else { "#" };
+        let names = ["", newest, "strategy", "symbols", "", "from", "to"];
+        let header = (names.into_iter().take(if dates { 7 } else { 5 }))
+            .map(|name| Cell::from(name.to_owned()))
+            .chain(SORTS[1..].iter().enumerate().map(|(index, (name, _))| {
+                let arrow = if self.sort == index + 1 { "▼" } else { "" };
+                Cell::from(Line::from(format!("{arrow}{name}")).right_aligned())
+            }));
+        let header = Row::new(header).style(muted);
+        let by_id: HashMap<i64, &RunInfo> = runs.iter().map(|run| (run.id, run)).collect();
+        let rows = self.order.iter().map(|id| {
+            let run = by_id[id];
+            let words: Vec<String> = run.spec.split_whitespace().map(str::to_owned).collect();
+            let (symbols, interval) = match commands::parse_spec(&words) {
+                Ok(spec) => (spec.symbols.join(","), spec.interval.name()),
+                Err(_) => (String::new(), ""),
+            };
+            let mark = match self.marked.iter().position(|marked| marked == id) {
+                Some(at) => Span::styled("●", Style::new().fg(COMPARED[at % COMPARED.len()])),
+                None => Span::raw(""),
+            };
+            let value = |name: &str| {
+                let value = (run.metrics.iter()).find(|(n, _)| n == name);
+                value.map_or(f64::NAN, |m| m.1)
+            };
+            let number = |name: &str, color: Option<f64>| {
+                let text = Line::from(stats::format(name, value(name))).right_aligned();
+                match color {
+                    Some(sign) => {
+                        Cell::from(text.style(Style::new().fg(ui::direction_color(sign))))
+                    }
+                    None => Cell::from(text),
+                }
+            };
+            let mut cells = vec![
+                Cell::from(mark),
+                Cell::from(format!("#{id}")),
+                Cell::from(run.strategy.clone()),
+                Cell::from(symbols),
+                Cell::from(interval),
+            ];
+            if dates {
+                cells.extend([fmt_date(run.from), fmt_date(run.to)].map(Cell::from));
+            }
+            cells.extend([
+                number("total_return", Some(value("total_return"))),
+                number("sharpe", None),
+                number("max_drawdown", None),
+                number("trades", None),
+            ]);
+            Row::new(cells)
+        });
+        let mut widths = vec![1, 4, 10, 12, 3];
+        if dates {
+            widths.extend([10, 10]);
+        }
+        widths.extend([9, 7, 8, 6]);
+        let widths = widths.into_iter().map(Constraint::Length);
+        let selected = Style::new().add_modifier(Modifier::REVERSED);
+        let mut state = TableState::default().with_selected(Some(self.selected));
+        let list = Table::new(rows, widths)
+            .header(header)
+            .row_highlight_style(selected);
+        frame.render_stateful_widget(list, table, &mut state);
+        let shown = (table.height.saturating_sub(1)) as usize;
+        self.rows = TabHits(
+            (state.offset()..(state.offset() + shown).min(self.order.len()))
+                .map(|index| {
+                    let y = table.y + 1 + (index - state.offset()) as u16;
+                    (index, Rect::new(table.x, y, table.width, 1))
+                })
+                .collect(),
         );
+
+        if !compared {
+            let hint = "Space marks runs to compare their equity here; s sorts by the next column";
+            return frame.render_widget(Paragraph::new(hint).style(muted), below);
+        }
+        for id in &self.marked {
+            if !self.curves.contains_key(id) {
+                self.curves
+                    .insert(*id, catalog.run_equity(*id).unwrap_or_default());
+            }
+        }
+        let mut title = vec![Span::raw("Equity, % ")];
+        let series = (self.marked.iter().enumerate())
+            .map(|(at, id)| {
+                let color = COMPARED[at % COMPARED.len()];
+                title.push(Span::styled(format!(" ━ #{id}"), Style::new().fg(color)));
+                let curve = &self.curves[id];
+                let first = curve.first().map_or(1.0, |point| point.1);
+                let points = (curve.iter())
+                    .map(|&(ts, value)| (ts as f64, (value / first - 1.0) * 100.0))
+                    .collect();
+                Series {
+                    points,
+                    color,
+                    fill: false,
+                }
+            })
+            .collect();
+        let lines = Lines {
+            title: Some(Line::from(title)),
+            series,
+            marks: Vec::new(),
+            label: &|value| format!("{value:+.0}%"),
+            slot: 1,
+            key: format!("runs {:?}", self.marked),
+        };
+        self.draw_lines(frame, below, lines);
+    }
+
+    /// Shows in `area` the picture in `slot`, which `render` draws given its size in pixels,
+    /// only when `key`, what it shows, or that size changed. Returns the size.
+    fn picture(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        (slot, key): (usize, String),
+        render: impl FnOnce(u32, u32) -> Option<image::RgbaImage>,
+    ) -> (u32, u32) {
+        let (width, height) = media::cell_size();
+        let pixels = (
+            u32::from(area.width) * u32::from(width),
+            u32::from(area.height) * u32::from(height),
+        );
+        let key = format!("{key} {pixels:?}");
+        if self.pictures[slot]
+            .as_ref()
+            .is_none_or(|(was, _)| *was != key)
+        {
+            self.pictures[slot] = render(pixels.0, pixels.1)
+                .map(|image| (key, Shown::new(image::DynamicImage::ImageRgba8(image))));
+        }
+        if let Some((_, shown)) = &mut self.pictures[slot] {
+            media::draw(frame, area, shown);
+        }
+        pixels
+    }
+
+    /// `lines` in `area`: its title, then its picture, with values down its right and times
+    /// along its bottom.
+    fn draw_lines(&mut self, frame: &mut Frame, area: Rect, lines: Lines) {
+        let muted = Style::new().fg(MUTED);
+        let [heading, plot, times] = Layout::vertical([
+            Constraint::Length(u16::from(lines.title.is_some())),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        if let Some(title) = lines.title {
+            frame.render_widget(Paragraph::new(title), heading);
+        }
+        if plot.height == 0 || lines.series.iter().all(|series| series.points.is_empty()) {
+            return frame.render_widget(Paragraph::new("no data").style(muted), plot);
+        }
+        let bounds = chart::bounds(&lines.series);
+        let ((first, last), (low, high)) = bounds;
+        let label = lines.label;
+        let axis = (label(low).len().max(label(high).len()) + 1) as u16;
+        let picture = Rect {
+            width: plot.width.saturating_sub(axis),
+            ..plot
+        };
+        let (series, marks) = (&lines.series, &lines.marks);
+        self.picture(frame, picture, (lines.slot, lines.key), |width, height| {
+            chart::lines(series, marks, bounds, width, height)
+        });
+
+        // Values down the right, on every few rows.
+        let gap = (plot.height / 4).max(2);
+        for row in (0..plot.height).step_by(usize::from(gap)) {
+            let value = high - (f64::from(row) + 0.5) / f64::from(plot.height) * (high - low);
+            let text = Paragraph::new(label(value)).style(muted).right_aligned();
+            frame.render_widget(text, Rect::new(picture.right(), plot.y + row, axis, 1));
+        }
+        // Times along the bottom, as far apart as they are wide: dates, or times within days.
+        let when = |ts: f64| match last - first < 2.0 * Interval::D1.nanos() as f64 {
+            true => fmt_ts(ts as Ts),
+            false => fmt_date(ts as Ts),
+        };
+        let spacing = (when(first).len() + 3) as u16;
+        let mut column = 0;
+        while column + spacing <= picture.width {
+            let ts = first + f64::from(column) / f64::from(picture.width) * (last - first);
+            let text = Paragraph::new(when(ts)).style(muted);
+            frame.render_widget(text, Rect::new(times.x + column, times.y, spacing, 1));
+            column += spacing;
+        }
     }
 
     /// The live run: its spec, then its account and open orders beside its equity and log when
     /// there's room, else all four one under the other.
-    fn draw_live(&self, frame: &mut Frame, area: Rect) {
+    fn draw_live(&mut self, frame: &mut Frame, area: Rect) {
         let [spec, rest] =
             Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
         let Some(run) = &self.live else {
@@ -1087,26 +1514,6 @@ impl Monitor {
             .block(ui::block(format!(" Open orders · {} ", open.len())));
         frame.render_widget(table, orders);
 
-        let mut points: Vec<(f64, f64)> = (run.equity.iter())
-            .map(|&(ts, equity)| (ts as f64, equity))
-            .collect();
-        if let Some(snap) = &run.snap {
-            points.push((snap.at as f64, snap.equity));
-        }
-        let span = match (points.first(), points.last()) {
-            (Some(first), Some(last)) => (last.0 - first.0) / 1e9,
-            _ => 0.0,
-        };
-        ui::line(
-            frame,
-            curve,
-            Line::from(" Equity "),
-            &points,
-            ui::direction_color(pnl),
-            money,
-            [format!("{} ago", ago(span)), "now".into()],
-        );
-
         let shown = log.height.saturating_sub(2) as usize;
         let lines: Vec<Line> = (run.log[run.log.len().saturating_sub(shown)..].iter())
             .map(|(line, error)| match error {
@@ -1115,7 +1522,69 @@ impl Monitor {
             })
             .collect();
         frame.render_widget(Paragraph::new(lines).block(ui::block(" Log ")), log);
+
+        let mut points: Vec<(f64, f64)> = (run.equity.iter())
+            .map(|&(ts, equity)| (ts as f64, equity))
+            .collect();
+        if let Some(snap) = &run.snap {
+            points.push((snap.at as f64, snap.equity));
+        }
+        let block = ui::block(" Equity ");
+        let inner = block.inner(curve);
+        frame.render_widget(block, curve);
+        // ponytail: drawn and sent again on each new equity; draw it once a second if that's
+        // too often.
+        let lines = Lines {
+            title: None,
+            key: format!("live {} {:?}", points.len(), points.last()),
+            series: vec![Series {
+                points,
+                color: ui::direction_color(pnl),
+                fill: true,
+            }],
+            marks: Vec::new(),
+            label: &money,
+            slot: 1,
+        };
+        self.draw_lines(frame, inner, lines);
     }
+}
+
+/// What the equity's first value would be worth at each of its times held in the asset whose
+/// `bars` these are: the buy-and-hold a run has to beat.
+fn benchmark(equity: &[(Ts, f64)], bars: &[Bar]) -> Vec<(f64, f64)> {
+    let close = |ts: Ts| {
+        let at = bars.partition_point(|bar| bar.ts <= ts).checked_sub(1)?;
+        Some(bars[at].close.to_f64())
+    };
+    let Some(&(first, cash)) = equity.first() else {
+        return Vec::new();
+    };
+    let start = close(first).or_else(|| Some(bars.first()?.close.to_f64()));
+    let Some(start) = start.filter(|start| *start > 0.0) else {
+        return Vec::new();
+    };
+    (equity.iter())
+        .filter_map(|&(ts, _)| Some((ts as f64, cash * close(ts)? / start)))
+        .collect()
+}
+
+/// `runs`' ids sorted by `SORTS[sort]`: the newest first, else the best, a drawdown's best
+/// being its least, and runs without the number last.
+fn sorted(runs: &[RunInfo], sort: usize) -> Vec<i64> {
+    let (_, name) = SORTS[sort % SORTS.len()];
+    let sign = if name == "max_drawdown" { -1.0 } else { 1.0 };
+    let key = |run: &RunInfo| match name {
+        "" => run.id as f64,
+        _ => (run.metrics.iter())
+            .find(|(n, _)| n == name)
+            .map(|m| m.1 * sign)
+            .filter(|value| !value.is_nan())
+            .unwrap_or(f64::NEG_INFINITY),
+    };
+    let mut ids: Vec<(f64, i64)> = runs.iter().map(|run| (key(run), run.id)).collect();
+    ids.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ids.into_iter().map(|(_, id)| id).collect()
 }
 
 /// `symbol`'s bars of `interval` in the catalog, the last that a chart shows, if it has them.
@@ -1237,6 +1706,76 @@ mod tests {
         assert_eq!(middle.close, Price::from_f64(9.0));
         assert_eq!(middle.volume, Qty::from_f64(3.0));
         assert_eq!(four[2].ts, 8 * HOUR);
+    }
+
+    #[test]
+    fn a_run_is_set_beside_holding_its_symbol() {
+        // 1000 of cash when the close was 10: 2000 at 20, 500 at 5. The equity at hour 0 is
+        // before the bars, so it starts from the first close.
+        let bars = [
+            bar(1, 10.0, 10.0, 10.0, 10.0),
+            bar(2, 20.0, 20.0, 20.0, 20.0),
+        ];
+        let bars = [bars[0], bars[1], bar(3, 5.0, 5.0, 5.0, 5.0)];
+        let equity = [
+            (0, 1000.0),
+            (HOUR, 1000.0),
+            (2 * HOUR, 1100.0),
+            (3 * HOUR, 900.0),
+        ];
+        let held = benchmark(&equity, &bars);
+        let x = |hour: i64| (hour * HOUR) as f64;
+        assert_eq!(held, [(x(1), 1000.0), (x(2), 2000.0), (x(3), 500.0)]);
+        assert!(benchmark(&equity, &[]).is_empty());
+    }
+
+    #[test]
+    fn runs_sort_newest_first_or_best_first_with_the_least_drawdown_best() {
+        let run = |id: i64, total_return: f64, max_drawdown: f64| RunInfo {
+            id,
+            created_at: 0,
+            strategy: "sma_cross".into(),
+            spec: "sma_cross --symbols SPY".into(),
+            from: 0,
+            to: 0,
+            metrics: vec![
+                ("total_return".into(), total_return),
+                ("max_drawdown".into(), max_drawdown),
+            ],
+        };
+        let runs = [run(1, 0.1, 0.3), run(2, f64::NAN, 0.1), run(3, 0.5, 0.2)];
+        assert_eq!(sorted(&runs, 0), [3, 2, 1]);
+        assert_eq!(sorted(&runs, 1), [3, 1, 2], "no return sorts last");
+        assert_eq!(sorted(&runs, 3), [2, 3, 1]);
+
+        // Enter opens the selected run; Space marks runs to compare, in the order they were.
+        let mut monitor = Monitor::default();
+        monitor.open_runs();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        let home = std::env::temp_dir().join(format!("quantika-runs-{}", std::process::id()));
+        let catalog = Catalog::open(&home).unwrap();
+        let draw = |monitor: &mut Monitor, terminal: &mut ratatui::Terminal<_>| {
+            (terminal.draw(|frame| monitor.draw(frame, frame.area(), &catalog, &runs))).unwrap();
+        };
+        draw(&mut monitor, &mut terminal);
+        assert_eq!(monitor.order, [3, 2, 1]);
+        monitor.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        monitor.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        monitor.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        monitor.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(monitor.marked, [3, 1]);
+        draw(&mut monitor, &mut terminal);
+        let screen: String = (terminal.backend().buffer().content.iter())
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            screen.contains("━ #3 ━ #1"),
+            "the runs compared are named over them"
+        );
+        monitor.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(monitor.tabs[monitor.active], Tab::Run(1));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -124,8 +124,11 @@ quantika                                                     # the same, in a wi
   sees your agents' credentials.
 - **Monitor**: candlestick charts from 1-minute bars to weekly, in real pixels where the terminal
   draws pictures (half blocks elsewhere), with volume and a cursor: `[`/`]` change the timeframe,
-  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll. Then backtest runs
-  with their metrics, equity and drawdown, and the live run's account, positions and log.
+  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll. A backtest run:
+  its return, sharpe, drawdown and trades, then the rest of its metrics, its first symbol's prices
+  with every fill marked, its equity against holding that symbol, its drawdown and its fills.
+  Every run, in a table that `s` sorts by return, sharpe, drawdown or trades, where Space marks
+  runs to draw their equity together. And the live run's account, positions, equity and log.
 
 A new backtest, and a live run's `e` Edit, open a form: the strategy and its parameters, the
 symbols, the interval and dates, a live run's mode (Test account, Simulator or Mainnet) and
@@ -135,7 +138,8 @@ mistake stays in the form, under the field it's about.
 Right-click a Terminal or Monitor tab for its menu: a new tab, reopen the tab closed last
 (`Alt+Shift+T`), duplicate (`Alt+Shift+D`), rename (`Alt+Shift+R`) or close. Drag a tab to move it.
 
-The footer is the app's menu: Project, Keys, Runs (new backtest, live run, every past run),
+The footer is the app's menu: Project, Keys, Runs (new backtest, live run, all runs to compare,
+every past run),
 Claude (the model and effort new tabs start with), Skills, Layout, Theme (21 themes, Quantika
 Steel until another is picked) and Stats (what the data home holds on disk, ticks included, and
 what the machine and Quantika use), then the project's git branch and changes. `F1` lists every command and its keys. Terminal tabs show the git branch after the

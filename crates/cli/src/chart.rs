@@ -1,6 +1,7 @@
-//! Price charts in pixels: candles or a line, the volume under them, the last price dashed
-//! across and a cursor's line, drawn with tiny-skia for `media` to show. Transparent behind, so
-//! the theme shows through. The labels around it are the caller's, as terminal text.
+//! Charts in pixels, drawn with tiny-skia for `media` to show: prices as candles or a line,
+//! with the volume under them, the last price dashed across and a cursor's line; and lines over
+//! time, like a run's equity, with its fills marked. Transparent behind, so the theme shows
+//! through. The labels around them are the caller's, as terminal text.
 
 use image::RgbaImage;
 use quantika_core::Bar;
@@ -31,11 +32,128 @@ pub fn range(bars: &[Bar]) -> (f64, f64) {
         lows.fold(f64::INFINITY, f64::min),
         highs.fold(f64::NEG_INFINITY, f64::max),
     );
+    padded(low, high)
+}
+
+/// `low` to `high`, with a little room over and under.
+fn padded(low: f64, high: f64) -> (f64, f64) {
     if !low.is_finite() || !high.is_finite() {
         return (0.0, 1.0);
     }
     let room = ((high - low) * 0.05).max(high.abs() * 1e-4).max(1e-9);
     (low - room, high + room)
+}
+
+/// A line through `points`, x then y, and whether the area between it and zero, or the bottom
+/// when zero is off the chart, is filled faintly.
+pub struct Series {
+    pub points: Vec<(f64, f64)>,
+    pub color: Color,
+    pub fill: bool,
+}
+
+/// A fill, at `x` and its price `y`: ▲ under a buy, ▼ over a sell.
+pub struct Mark {
+    pub x: f64,
+    pub y: f64,
+    pub buy: bool,
+}
+
+/// The x that `series` span, and the y, with a little room over and under.
+pub fn bounds(series: &[Series]) -> ((f64, f64), (f64, f64)) {
+    let points = || series.iter().flat_map(|series| series.points.iter());
+    let low = |values: &mut dyn Iterator<Item = f64>| values.fold(f64::INFINITY, f64::min);
+    let high = |values: &mut dyn Iterator<Item = f64>| values.fold(f64::NEG_INFINITY, f64::max);
+    let (x0, x1) = (
+        low(&mut points().map(|p| p.0)),
+        high(&mut points().map(|p| p.0)),
+    );
+    let x = match (x0.is_finite(), x1 > x0) {
+        (false, _) => (0.0, 1.0),
+        (true, true) => (x0, x1),
+        (true, false) => (x0, x0 + 1.0),
+    };
+    (
+        x,
+        padded(
+            low(&mut points().map(|p| p.1)),
+            high(&mut points().map(|p| p.1)),
+        ),
+    )
+}
+
+/// `series` and `marks` drawn `width` by `height` pixels over `bounds`, x then y.
+pub fn lines(
+    series: &[Series],
+    marks: &[Mark],
+    ((x0, x1), (low, high)): ((f64, f64), (f64, f64)),
+    width: u32,
+    height: u32,
+) -> Option<RgbaImage> {
+    let mut pixmap = Pixmap::new(width.max(1), height.max(1))?;
+    let (w, h) = (width as f32, height as f32);
+    let x = |x: f64| ((x - x0) / (x1 - x0)) as f32 * w;
+    let y = |y: f64| ((high - y) / (high - low)) as f32 * h;
+    let base = if (low..=high).contains(&0.0) {
+        y(0.0)
+    } else {
+        h
+    };
+    for line in series {
+        let mut path = PathBuilder::new();
+        for (index, &(px, py)) in line.points.iter().enumerate() {
+            match index {
+                0 => path.move_to(x(px), y(py)),
+                _ => path.line_to(x(px), y(py)),
+            }
+        }
+        if let Some(stroked) = path.clone().finish() {
+            let stroke = Stroke {
+                width: 1.5,
+                ..Stroke::default()
+            };
+            let paint = solid(line.color, 255);
+            pixmap.stroke_path(&stroked, &paint, &stroke, Transform::identity(), None);
+        }
+        if let (true, Some(first), Some(last)) =
+            (line.fill, line.points.first(), line.points.last())
+        {
+            path.line_to(x(last.0), base);
+            path.line_to(x(first.0), base);
+            path.close();
+            if let Some(area) = path.finish() {
+                let paint = solid(line.color, 40);
+                pixmap.fill_path(
+                    &area,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
+    let size = (w / 120.0).clamp(6.0, 10.0);
+    for mark in marks {
+        let (middle, tip) = (x(mark.x), y(mark.y));
+        let base = if mark.buy { tip + size } else { tip - size };
+        let mut path = PathBuilder::new();
+        path.move_to(middle, tip);
+        path.line_to(middle - size / 2.0, base);
+        path.line_to(middle + size / 2.0, base);
+        path.close();
+        if let Some(path) = path.finish() {
+            let paint = solid(if mark.buy { RISE } else { FALL }, 255);
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
 }
 
 /// How many of `height`'s pixels, from the top, the prices take: the volume is under them.

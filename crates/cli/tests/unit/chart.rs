@@ -49,3 +49,32 @@ fn a_chart_has_room_over_and_under_its_prices() {
     assert!(low < 100.0 && high > 110.0, "{low} {high}");
     assert_eq!(range(&[]), (0.0, 1.0));
 }
+
+#[test]
+fn a_drawdown_fills_up_to_zero_and_fills_are_marked_at_their_prices() {
+    // From 0 down to -10 and back: the area between it and zero, at the top, is filled.
+    let drawdown = Series {
+        points: vec![(0.0, 0.0), (1.0, -10.0), (2.0, 0.0)],
+        color: FALL,
+        fill: true,
+    };
+    let over = ((0.0, 2.0), (-10.0, 0.0));
+    let buy = Mark {
+        x: 0.5,
+        y: -2.0,
+        buy: true,
+    };
+    let image = lines(&[drawdown], &[buy], over, 200, 100).unwrap();
+    let [r, g, b, alpha] = image.get_pixel(100, 30).0;
+    assert!((1..255).contains(&alpha), "faint under the line, {alpha}");
+    let near = |a: u8, b: u8| a.abs_diff(b) <= 4;
+    let fall = theme::pixel(FALL);
+    assert!(
+        near(r, fall[0]) && near(g, fall[1]) && near(b, fall[2]),
+        "{r} {g} {b}"
+    );
+    assert_eq!(image.get_pixel(20, 95).0[3], 0, "nothing under the line");
+    // The ▲ points up at -2, at a quarter of the way across.
+    assert_eq!(at(&image, 50, 24), theme::pixel(RISE));
+    assert_eq!(bounds(&[]), ((0.0, 1.0), (0.0, 1.0)));
+}
