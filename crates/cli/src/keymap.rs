@@ -43,6 +43,14 @@ pub enum Popover {
     Actions,
 }
 
+impl Popover {
+    /// Whether its rows end in the keys that do the same, drawn as keycaps.
+    pub fn shows_keys(self) -> bool {
+        use Popover::*;
+        matches!(self, Project | Keys | Claude | Layout | Actions)
+    }
+}
+
 pub struct Command {
     pub name: &'static str,
     pub keys: &'static str,
@@ -51,10 +59,25 @@ pub struct Command {
 }
 
 impl Command {
-    /// The command as the F1 list shows it.
+    /// The command as the F1 list and the popovers show it.
     pub fn item(&self) -> String {
-        format!("{:<46}{}", self.name, self.keys)
+        row(self.name, self.keys)
     }
+}
+
+/// A list's row for what some keys do: its label, then the keys after two spaces, which the
+/// lists draw as keycaps on the right. With no keys, the label.
+pub fn row(label: &str, keys: &str) -> String {
+    match keys {
+        "" => label.to_owned(),
+        keys => format!("{label}  {keys}"),
+    }
+}
+
+/// A list row's label and its keys, as [`row`] made it, or `None` for a row with no keys.
+pub fn split_row(item: &str) -> Option<(&str, &str)> {
+    let (label, keys) = item.rsplit_once("  ")?;
+    (!keys.is_empty() && !keys.starts_with(' ')).then(|| (label.trim_end(), keys))
 }
 
 const NONE: KeyModifiers = KeyModifiers::NONE;

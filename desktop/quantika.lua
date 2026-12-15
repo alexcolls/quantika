@@ -161,6 +161,18 @@ end)
 -- A new Quantika on its welcome in a new tab, not a shell, by key or the tab bar's +.
 -- Ctrl+Tab and Ctrl+PgUp/PgDn switch between them.
 table.insert(config.keys, { key = 't', mods = 'CTRL|SHIFT', action = act.SpawnCommandInNewTab(welcome) })
+-- Ctrl+Shift+C copies WezTerm's own selection, a Shift+drag over quantika-cli or any drag in a
+-- shell. With none it leaves the clipboard alone: WezTerm would copy an empty one over what
+-- quantika-cli copied when its drag ended.
+table.insert(config.keys, {
+  key = 'c',
+  mods = 'CTRL|SHIFT',
+  action = wezterm.action_callback(function(window, pane)
+    if window:get_selection_text_for_pane(pane) ~= '' then
+      window:perform_action(act.CopyTo 'Clipboard', pane)
+    end
+  end),
+})
 wezterm.on('new-tab-button-click', function(window, pane, button)
   if button == 'Left' then
     window:perform_action(act.SpawnCommandInNewTab(welcome), pane)

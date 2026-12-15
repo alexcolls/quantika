@@ -32,7 +32,7 @@ use crate::commands;
 use crate::live::{Run, Update};
 use crate::oanda::{self, Act, View};
 use crate::theme::{FALL, MUTED, RISE};
-use crate::ui::{self, TabHits, tab_line};
+use crate::ui::{self, TabHits, action_row, tab_line};
 
 /// A chart's timeframes: the interval its bars are fetched at, and how many of those make one.
 pub const TIMEFRAMES: [(&str, Interval, usize); 8] = [
@@ -94,6 +94,8 @@ pub enum Cmd {
     /// Start the live run, or attach to the one going.
     StartLive,
     StopLive,
+    /// The actions that didn't fit their row.
+    More,
     /// Close or cancel something on an OANDA account, once asked.
     OandaAct(Env, Act),
 }
@@ -114,8 +116,9 @@ type RunView = (i64, Vec<(Ts, f64)>, Vec<FillRow>);
 pub struct Monitor {
     pub tabs: Vec<Tab>,
     pub active: usize,
-    /// Where the tabs and the timeframes were drawn, for clicks.
+    /// Where the tabs, the actions and the timeframes were drawn, for clicks.
     hits: TabHits,
+    pub actions: TabHits,
     frames: TabHits,
     bars: HashMap<Key, Bars>,
     pending: HashSet<Key>,
@@ -375,6 +378,41 @@ impl Monitor {
         }
     }
 
+    /// The active tab's actions, each its key and name, and the key it presses.
+    pub fn actions(&self) -> &'static [(&'static str, KeyCode)] {
+        use KeyCode::{Char, Enter};
+        match self.tabs.get(self.active) {
+            None => &[("↵ Chart", Enter)],
+            Some(Tab::Chart { candles: true, .. }) => &[
+                ("[ Shorter", Char('[')),
+                ("] Longer", Char(']')),
+                ("c Line", Char('c')),
+                ("r Refresh", Char('r')),
+            ],
+            Some(Tab::Chart { .. }) => &[
+                ("[ Shorter", Char('[')),
+                ("] Longer", Char(']')),
+                ("c Candles", Char('c')),
+                ("r Refresh", Char('r')),
+            ],
+            Some(Tab::Run(_)) => &[("e Edit", Char('e')), ("x Delete", Char('x'))],
+            Some(Tab::Live) => &[
+                ("e Edit", Char('e')),
+                ("↵ Start", Enter),
+                ("s Stop", Char('s')),
+            ],
+            Some(Tab::Oanda(_)) => &[("x Close/cancel", Char('x')), ("r Refresh", Char('r'))],
+        }
+    }
+
+    /// How many of the tab's actions its row shows, before the … for the rest.
+    pub fn actions_shown(&self) -> usize {
+        let all = self.actions().len();
+        (self.actions.0.iter())
+            .filter(|&&(index, _)| index < all)
+            .count()
+    }
+
     /// Shift+←/→ switch tabs. ←/→, `c` and `r` work the chart; `e` and `x` the run; `e`, Enter
     /// and `s` the live run; ↑/↓, `x` and `r` an OANDA account.
     pub fn on_key(&mut self, key: KeyEvent) -> Cmd {
@@ -424,45 +462,52 @@ impl Monitor {
         Cmd::None
     }
 
-    pub fn on_mouse(&mut self, mouse: MouseEvent) {
+    /// A click on a tab, an action or a timeframe.
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> Cmd {
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-            return;
+            return Cmd::None;
         }
         if let Some(tab) = self.hits.at(mouse.column, mouse.row) {
             self.show(tab);
+        } else if let Some(index) = self.actions.at(mouse.column, mouse.row) {
+            return match self.actions().get(index) {
+                Some(&(_, code)) => self.on_key(KeyEvent::new(code, KeyModifiers::NONE)),
+                None => Cmd::More,
+            };
         } else if let Some(frame) = self.frames.at(mouse.column, mouse.row)
             && let Some(Tab::Chart { timeframe, .. }) = self.tabs.get_mut(self.active)
         {
             *timeframe = frame;
         }
+        Cmd::None
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, catalog: &Catalog, runs: &[RunInfo]) {
         (self.hits, self.frames) = (TabHits::default(), TabHits::default());
-        if area.height < 2 || area.width == 0 {
+        if area.height < 3 || area.width == 0 {
             return;
         }
+        let [tabs, actions, body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(area);
+        let titles: Vec<&str> = self.actions().iter().map(|(title, _)| *title).collect();
+        let (line, hits) = action_row(&titles, actions);
+        self.actions = hits;
+        frame.render_widget(Paragraph::new(line), actions);
         if self.tabs.is_empty() {
-            let hint = Paragraph::new(
-                "No chart open. Enter on a symbol in the Watchlist or Data charts it, Alt+T or \
-                 Enter here asks for one, and the Runs button opens backtests and the live run.",
-            )
-            .wrap(Wrap { trim: true })
-            .style(Style::new().fg(MUTED));
-            frame.render_widget(hint, area);
+            let hint = "Nothing open. Enter on a Watchlist symbol charts it; Runs ▴ opens runs.";
+            frame.render_widget(Paragraph::new(hint).style(Style::new().fg(MUTED)), tabs);
             return;
         }
         let titles: Vec<String> = (self.tabs.iter().enumerate())
             .map(|(index, tab)| tab.title(index))
             .collect();
-        let (line, hits) = tab_line(&titles, self.active, area);
+        let (line, hits) = tab_line(&titles, &[], self.active, tabs);
         self.hits = hits;
-        frame.render_widget(Paragraph::new(line), Rect { height: 1, ..area });
-        let body = Rect {
-            y: area.y + 1,
-            height: area.height - 1,
-            ..area
-        };
+        frame.render_widget(Paragraph::new(line), tabs);
         match self.tabs[self.active].clone() {
             Tab::Chart {
                 symbol,
@@ -486,10 +531,8 @@ impl Monitor {
         let [frames, chart] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         let labels = TIMEFRAMES.map(|(name, ..)| name.to_owned());
-        let (mut line, hits) = tab_line(&labels, timeframe, frames);
+        let (line, hits) = tab_line(&labels, &[], timeframe, frames);
         self.frames = hits;
-        let style = if candles { "  candles" } else { "  line" };
-        line.spans.push(Span::styled(style, Style::new().fg(MUTED)));
         frame.render_widget(Paragraph::new(line), frames);
 
         let (name, interval, factor) = TIMEFRAMES[timeframe];
@@ -634,10 +677,7 @@ impl Monitor {
         );
         let table = Table::new(rows, [18, 9, 17, 9].map(Constraint::Length))
             .column_spacing(1)
-            .block(ui::block(title).title_bottom(Line::styled(
-                " e edit and run again · x delete ",
-                Style::new().fg(MUTED),
-            )));
+            .block(ui::block(title));
         frame.render_widget(table, numbers);
 
         let rows = fills.iter().rev().map(|f| {
@@ -694,20 +734,14 @@ impl Monitor {
     fn draw_live(&self, frame: &mut Frame, area: Rect) {
         let [spec, rest] =
             Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
-        let keys = Line::styled(" e edit · enter start · s stop ", Style::new().fg(MUTED));
         let Some(run) = &self.live else {
-            let block = ui::block(" Next live run ").title_bottom(keys);
+            let block = ui::block(" Next live run ");
             frame.render_widget(Paragraph::new(self.live_spec.as_str()).block(block), spec);
             let hint = Paragraph::new(
-                "No live run yet. e writes one and enter starts it, as a process of its own that \
-                 goes on when Quantika quits. --paper fills orders on the simulator; otherwise \
-                 Binance's testnet takes them, with QUANTIKA_BINANCE_KEY and \
-                 QUANTIKA_BINANCE_SECRET_FILE, Hyperliquid's for hyperliquid: symbols, with \
-                 QUANTIKA_HYPERLIQUID_SECRET_FILE, an Alpaca paper account for alpaca: ones, with \
-                 QUANTIKA_ALPACA_KEY and QUANTIKA_ALPACA_SECRET_FILE, an OANDA practice account \
-                 for oanda: ones, with QUANTIKA_OANDA_PRACTICE_TOKEN, or the paper account of the \
-                 IB Gateway or TWS at QUANTIKA_IBKR_ADDRESS for ibkr: ones, and --mainnet trades \
-                 real money, within the --budget and --max-drawdown it needs.",
+                "No live run yet. Enter starts the one above in a process of its own, which goes \
+                 on after Quantika quits. --paper fills on the simulator, without it the venue's \
+                 testnet or paper account takes the orders (its keys must be set, as docs/live.md \
+                 says), and --mainnet trades real money within --budget and --max-drawdown.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));
@@ -731,7 +765,7 @@ impl Monitor {
             true => &run.spec,
             false => &self.live_spec,
         };
-        let block = ui::block(Line::from(title)).title_bottom(keys);
+        let block = ui::block(Line::from(title));
         frame.render_widget(Paragraph::new(text.as_str()).block(block), spec);
 
         let holdings = run.snap.as_ref().map_or(&[][..], |snap| &snap.holdings);
@@ -991,6 +1025,41 @@ mod tests {
         );
         again.forget_run(4);
         assert_eq!(again.tabs.len(), 3);
+    }
+
+    #[test]
+    fn the_action_row_follows_the_tab_and_its_buttons_click() {
+        let home = std::env::temp_dir().join(format!("quantika-monitor-{}", std::process::id()));
+        let catalog = Catalog::open(&home).unwrap();
+        let mut monitor = Monitor::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        let mut screen = |monitor: &mut Monitor| {
+            terminal
+                .draw(|frame| monitor.draw(frame, frame.area(), &catalog, &[]))
+                .unwrap();
+            (terminal.backend().buffer().content().iter())
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        assert!(screen(&mut monitor).contains("↵ Chart"));
+        monitor.open_run(7);
+        let shown = screen(&mut monitor);
+        assert!(
+            shown.contains("e Edit") && shown.contains("x Delete"),
+            "{shown}"
+        );
+        let at = monitor.actions.rect(1).unwrap();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: at.x,
+            row: at.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(matches!(monitor.on_mouse(click), Cmd::DeleteRun(7)));
+        monitor.open_chart("SPY", None);
+        assert!(screen(&mut monitor).contains("c Line"));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

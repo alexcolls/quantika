@@ -14,7 +14,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use quantika_data::oanda::Env;
 
-use crate::keymap::Popover;
+use crate::keymap::{Popover, split_row};
 use crate::oanda::Act;
 use crate::term::{Term, button_style};
 use crate::theme;
@@ -310,15 +310,16 @@ fn draw_popover(
         shown,
         selected,
         anchor,
-        ..
+        then,
     } = modal
     else {
         return (Rect::default(), TabHits::default(), TabHits::default());
     };
+    let keys = matches!(then, Then::Popover(kind) if kind.shows_keys());
     let screen = frame.area();
     let rows = shown.len().clamp(1, POPOVER_ROWS) as u16 + u16::from(tabs.is_some());
     let widest = (shown.iter().take(200))
-        .map(|&index| items[index].width())
+        .map(|&index| row_width(&items[index], keys))
         .max()
         .unwrap_or(0) as u16;
     // Borders, the ✓ and a space on the right.
@@ -350,7 +351,7 @@ fn draw_popover(
     if let Some((titles, active)) = tabs
         && !inner.is_empty()
     {
-        let (line, at) = tab_line(titles, active, Rect { height: 1, ..inner });
+        let (line, at) = tab_line(titles, &[], active, Rect { height: 1, ..inner });
         frame.render_widget(Paragraph::new(line), inner);
         tab_hits = at;
         inner.y += 1;
@@ -385,10 +386,18 @@ fn draw_popover(
             "  "
         };
         let mut line = vec![Span::styled(check, mark)];
+        let (label, keycap) = match split_row(item).filter(|_| keys) {
+            Some((label, keys)) => (label, Some(keys)),
+            None => (item.as_str(), None),
+        };
         if row == *selected {
-            line.push(Span::raw(item.clone()));
+            line.push(Span::raw(label.to_owned()));
         } else {
-            line.extend(item_spans(item));
+            line.extend(item_spans(label));
+        }
+        if let Some(keys) = keycap {
+            let used = check.width() + label.width();
+            line.extend(keycap_spans(keys, used, rect.width as usize));
         }
         frame.render_widget(Paragraph::new(Line::from(line)).style(style), rect);
         hits.push((row, rect));
@@ -408,6 +417,26 @@ pub(crate) fn beside(at: Rect, width: u16, height: u16, screen: Rect) -> Rect {
         let top = at.bottom().clamp(screen.y, screen.bottom());
         Rect::new(x, top, width, height.min(screen.bottom() - top))
     }
+}
+
+/// How wide a list's row is drawn: with its keys as a keycap when `keys`, and a space after.
+fn row_width(item: &str, keys: bool) -> usize {
+    match split_row(item).filter(|_| keys) {
+        Some((label, keys)) => label.width() + 2 + keys.width() + 3,
+        None => item.width(),
+    }
+}
+
+/// A row's keys, as a keycap at the right end of a row `width` wide, after `used` columns.
+fn keycap_spans(keys: &str, used: usize, width: usize) -> [Span<'static>; 3] {
+    let cap = format!(" {keys} ");
+    let gap = width.saturating_sub(used + cap.width() + 1).max(2);
+    let style = Style::new().fg(Color::White).bg(Color::DarkGray);
+    [
+        Span::raw(" ".repeat(gap)),
+        Span::styled(cap, style),
+        Span::raw(" "),
+    ]
 }
 
 /// A popover row's words, with those that start with ▲ or + in green, and ▼ or - in red.
@@ -516,12 +545,20 @@ pub fn draw_modal(
         Modal::Pick { title, shown, .. } => (title, shown.len().clamp(1, 14) as u16 + 1),
         Modal::Shell { .. } => unreachable!("returned above"),
     };
+    // F1's list draws its commands' keys as keycaps.
+    let keycaps = matches!(
+        modal,
+        Modal::Pick {
+            then: Then::Command,
+            ..
+        }
+    );
     // Only rows that can be visible, because a list may hold thousands of items.
     let wanted = match modal {
         Modal::Pick { items, shown, .. } => shown
             .iter()
             .take(100)
-            .map(|&index| items[index].width().min(200) as u16 + 4)
+            .map(|&index| row_width(&items[index], keycaps).min(200) as u16 + 4)
             .max()
             .unwrap_or(0),
         _ => 0,
@@ -602,7 +639,16 @@ pub fn draw_modal(
                         ..inner
                     },
                 ));
-                lines.push(Line::from(Span::styled(items[index].clone(), style)));
+                let item = &items[index];
+                let line = match split_row(item).filter(|_| keycaps) {
+                    Some((label, keys)) => {
+                        let mut spans = vec![Span::raw(label.to_owned())];
+                        spans.extend(keycap_spans(keys, label.width(), inner.width as usize));
+                        Line::from(spans)
+                    }
+                    None => Line::raw(item.clone()),
+                };
+                lines.push(line.style(style));
             }
             frame.render_widget(Paragraph::new(lines), inner);
             frame.set_cursor_position((inner.x + 8 + filter.width() as u16, inner.y));

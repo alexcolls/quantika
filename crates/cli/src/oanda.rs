@@ -242,15 +242,11 @@ impl View {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, env: Env) {
-        let keys = Line::styled(
-            " ↑↓ select · x close/cancel · r refresh ",
-            Style::new().fg(MUTED),
-        );
         let title = match env {
             Env::Practice => Span::raw(" OANDA practice "),
             Env::Live => Span::styled(" OANDA LIVE ", Style::new().fg(FALL)),
         };
-        let block = ui::block("").title(title).title_bottom(keys);
+        let block = ui::block("").title(title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let [head, body] =

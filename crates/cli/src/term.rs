@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -15,7 +16,7 @@ use ratatui::Frame;
 use ratatui::buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use tui_term::widget::{Cursor, PseudoTerminal};
 
@@ -29,6 +30,26 @@ pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc
 
 const SCROLLBACK: usize = 10_000;
 const READ_CHUNK: usize = 8192;
+/// The status records a tab keeps, as the Program Status Protocol asks at least.
+const MAX_RECORDS: usize = 64;
+/// Output this soon after a key is taken for its echo, not for work.
+const ECHO: Duration = Duration::from_secs(1);
+/// Output that goes on at least this long is taken for work, and that stops this long for done.
+const MIN_BURST: Duration = Duration::from_secs(2);
+const QUIET: Duration = Duration::from_secs(3);
+
+/// What the program in a tab is doing, least pressing first: a tab shows the most pressing of
+/// its records. Coding agents say it with the Program Status Protocol (OSC 7501), whose states
+/// these are; `Blocked` waits on the user, for a permission, an answer or a login.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum Status {
+    #[default]
+    Idle,
+    Done,
+    Working,
+    Error,
+    Blocked,
+}
 
 /// What a tab in the Claude pane runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,6 +95,55 @@ struct Hooks {
     title: Option<String>,
     /// Whether the launch script is asking to install the tab's program.
     asks_install: bool,
+    /// The program's status records, by id, the last updated last.
+    records: Vec<(String, Status)>,
+    /// Whether the program speaks the Program Status Protocol: it asked or reported.
+    speaks: bool,
+}
+
+impl Hooks {
+    /// A status report, `state=working:id=a/b` and other keys, which replaces the record of its
+    /// id. `state=clear` removes the record and those under it, or every record without an id.
+    /// Without a state it isn't a report, and is ignored.
+    fn report(&mut self, body: &[u8]) {
+        let body = String::from_utf8_lossy(body);
+        let (mut state, mut id) = (None, "");
+        for pair in body.split(':') {
+            match pair
+                .split_once('=')
+                .map(|(key, value)| (key.trim(), value.trim()))
+            {
+                Some(("state", value)) => state = Some(value),
+                Some(("id", value)) => id = value,
+                _ => {}
+            }
+        }
+        let status = match state {
+            Some("idle") => Status::Idle,
+            Some("working") => Status::Working,
+            Some("blocked") => Status::Blocked,
+            Some("done") => Status::Done,
+            Some("error") => Status::Error,
+            Some("clear") if id.is_empty() => {
+                self.speaks = true;
+                self.records.clear();
+                return;
+            }
+            Some("clear") => {
+                self.speaks = true;
+                let under = format!("{id}/");
+                (self.records).retain(|(record, _)| record != id && !record.starts_with(&under));
+                return;
+            }
+            _ => return,
+        };
+        self.speaks = true;
+        self.records.retain(|(record, _)| record != id);
+        self.records.push((id.to_owned(), status));
+        if self.records.len() > MAX_RECORDS {
+            self.records.remove(0);
+        }
+    }
 }
 
 impl vt100::Callbacks for Hooks {
@@ -82,10 +152,19 @@ impl vt100::Callbacks for Hooks {
         self.title = Some(text.chars().filter(|c| !c.is_control()).take(24).collect());
     }
 
-    /// The launch script's own sequence, on while it waits to hear whether to install.
+    /// The launch script's own sequence, on while it waits to hear whether to install, and the
+    /// Program Status Protocol's.
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
-        if let [b"quantika-install", state] = params {
-            self.asks_install = *state == b"on";
+        match params {
+            [b"quantika-install", state] => self.asks_install = *state == b"on",
+            // Asks whether reports are taken. The answer goes before that to the device
+            // attributes query sent next, whose answer coming first would mean no.
+            [b"7501", b"?"] => {
+                self.speaks = true;
+                self.reply.extend(b"\x1b]7501;?\x1b\\");
+            }
+            [b"7501", body] => self.report(body),
+            _ => {}
         }
     }
 
@@ -129,6 +208,13 @@ pub struct Term {
     name: Option<String>,
     /// Where the Install button was drawn, while the launch script asks.
     install: Option<Rect>,
+    /// For a guess at what an agent that doesn't say is doing: when a key was last sent, none
+    /// before the first, when output last came, when the output that may be work began, and the
+    /// guess.
+    last_key: Option<Instant>,
+    last_output: Instant,
+    burst: Option<Instant>,
+    guess: Status,
 }
 
 impl Drop for Term {
@@ -160,6 +246,72 @@ impl Term {
         Some(PathBuf::from(dir))
     }
 
+    /// What the program is doing: as it says, or else, for a coding agent, as its output
+    /// suggests.
+    pub fn status(&self) -> Status {
+        let hooks = self.parser.callbacks();
+        if hooks.speaks {
+            hooks
+                .records
+                .iter()
+                .map(|(_, status)| *status)
+                .max()
+                .unwrap_or_default()
+        } else {
+            self.guess
+        }
+    }
+
+    /// Whether its status is guessed: an agent's that doesn't say it.
+    fn guesses(&self) -> bool {
+        matches!(self.kind, Kind::Claude | Kind::Agent(_)) && !self.parser.callbacks().speaks
+    }
+
+    /// The user typed in the tab, so what the program finished has been seen.
+    fn seen(&mut self) {
+        self.last_key = Some(Instant::now());
+        let records = &mut self.parser.callbacks_mut().records;
+        records.retain(|(_, status)| !matches!(status, Status::Done | Status::Error));
+        if self.guess == Status::Done {
+            self.guess = Status::Idle;
+        }
+    }
+
+    /// Brings the guess up to `now`: output that went on for `MIN_BURST` is work while it goes
+    /// on, and done once it has stopped for `QUIET`. Returns whether the guess changed.
+    /// ponytail: output is all there is to go on, so a question goes unseen, and an agent that
+    /// animates while it waits looks busy. Each agent that sends OSC 7501 is exact instead.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let before = self.guess;
+        if let Some(start) = self.burst {
+            let long = self.last_output.duration_since(start) >= MIN_BURST;
+            if now.duration_since(self.last_output) >= QUIET {
+                self.burst = None;
+                if long {
+                    self.guess = Status::Done;
+                }
+            } else if long {
+                self.guess = Status::Working;
+            }
+        }
+        self.guess != before
+    }
+
+    /// Output at `now`. From an agent that doesn't say what it's doing, it may be work: once the
+    /// user has typed, as there's no task before, and long enough after a key not to be its echo.
+    fn output(&mut self, now: Instant) {
+        if self.guesses() {
+            self.tick(now); // A burst that ended before this output began is done first.
+            if self
+                .last_key
+                .is_some_and(|key| now.duration_since(key) > ECHO)
+            {
+                self.burst.get_or_insert(now);
+            }
+        }
+        self.last_output = now;
+    }
+
     #[cfg(test)]
     pub fn contents(&self) -> String {
         self.parser.screen().contents()
@@ -189,6 +341,7 @@ impl Term {
 
     /// Sends a key to the program, or moves through the scrollback while `scroll_mode` is on.
     pub fn on_key(&mut self, key: KeyEvent, scroll_mode: &mut bool) {
+        self.seen();
         if *scroll_mode {
             let page = self.size.0 as isize;
             // Full-screen programs like Claude Code keep no scrollback here, so they scroll themselves.
@@ -235,6 +388,7 @@ impl Term {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.seen();
         // Removes control characters, so pasted text can't end the bracket early and run commands.
         let clean: String = text
             .replace("\r\n", "\r")
@@ -416,6 +570,7 @@ impl Term {
         if !reply.is_empty() {
             self.send(reply);
         }
+        self.output(Instant::now());
     }
 
     fn scroll(&mut self, delta: isize) {
@@ -607,6 +762,10 @@ pub fn spawn(
         session: None,
         name: None,
         install: None,
+        last_key: None,
+        last_output: Instant::now(),
+        burst: None,
+        guess: Status::Idle,
     })
 }
 
@@ -831,6 +990,17 @@ impl Terminals {
                 Tab::Menu { .. } => None,
             })
             .collect()
+    }
+
+    /// Brings the tabs' guesses up to `now`. Returns whether one changed.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            if let Tab::Run(term) = tab {
+                changed |= term.tick(now);
+            }
+        }
+        changed
     }
 
     /// Makes tab `number` the active one.
@@ -1078,12 +1248,18 @@ impl Terminals {
             let hint = Paragraph::new(
                 "No tab open. Alt+T opens a terminal, Claude Code, Codex or another coding agent.",
             )
-            .style(Style::new().fg(Color::DarkGray));
+            .style(Style::new().fg(crate::theme::MUTED));
             frame.render_widget(hint, area);
             return error;
         }
         let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
-        let (tabs, hits) = tab_line(&titles, self.active, area);
+        let marks: Vec<Span<'static>> = (self.tabs.iter())
+            .map(|tab| match tab {
+                Tab::Run(term) => mark(term.status()),
+                Tab::Menu { .. } => Span::raw(""),
+            })
+            .collect();
+        let (tabs, hits) = tab_line(&titles, &marks, self.active, area);
         self.hits = hits;
         frame.render_widget(Paragraph::new(tabs), Rect { height: 1, ..area });
 
@@ -1093,6 +1269,22 @@ impl Terminals {
         }
         error
     }
+}
+
+/// The icon at the end of a tab for what its program is doing: working, waiting on the user,
+/// done or failed.
+fn mark(status: Status) -> Span<'static> {
+    let (icon, style) = match status {
+        Status::Idle => return Span::raw(""),
+        Status::Working => ("●", Style::new().fg(crate::theme::accent())),
+        Status::Blocked => (
+            "?",
+            (Style::new().fg(Color::Black).bg(Color::Yellow)).add_modifier(Modifier::BOLD),
+        ),
+        Status::Done => ("✓", Style::new().fg(crate::theme::RISE)),
+        Status::Error => ("✗", Style::new().fg(crate::theme::FALL)),
+    };
+    Span::styled(icon, style)
 }
 
 /// The menu's chosen row and the Install button.
@@ -1180,7 +1372,9 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
         KeyCode::Enter => with_alt(vec![b'\r']),
         KeyCode::Tab => with_alt(vec![b'\t']),
         KeyCode::BackTab => b"\x1b[Z".to_vec(),
-        KeyCode::Backspace if ctrl => with_alt(vec![0x08]),
+        // Words go as VS Code's terminal sends them: Ctrl+W back, Alt+D forward. Claude Code and
+        // the shells take those, but a plain Backspace or Delete for 0x08 and CSI 3;5~.
+        KeyCode::Backspace if ctrl => with_alt(vec![0x17]),
         KeyCode::Backspace => with_alt(vec![0x7f]),
         KeyCode::Esc => with_alt(vec![0x1b]),
         KeyCode::Up => csi_letter('A'),
@@ -1190,6 +1384,7 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
         KeyCode::Home => csi_letter('H'),
         KeyCode::End => csi_letter('F'),
         KeyCode::Insert => csi_tilde(2),
+        KeyCode::Delete if ctrl && !shift => with_alt(b"\x1bd".to_vec()),
         KeyCode::Delete => csi_tilde(3),
         KeyCode::PageUp => csi_tilde(5),
         KeyCode::PageDown => csi_tilde(6),

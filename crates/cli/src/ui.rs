@@ -57,9 +57,18 @@ impl<T: PartialEq> Clicks<T> {
 }
 
 /// A row of tab titles, scrolled so the active one is always visible. A … stands for the tabs
-/// cut off on either side, and a click on it goes to the nearest of them.
-pub fn tab_line(titles: &[String], active: usize, area: Rect) -> (Line<'static>, TabHits) {
-    let width_of = |title: &String| title.width() + 2;
+/// cut off on either side, and a click on it goes to the nearest of them. A tab with a mark in
+/// `marks` shows it after its title, in the mark's colors unless the tab is the active one, on
+/// whose light ground only a mark with its own background keeps them.
+pub fn tab_line(
+    titles: &[String],
+    marks: &[Span<'static>],
+    active: usize,
+    area: Rect,
+) -> (Line<'static>, TabHits) {
+    let mark = |index: usize| marks.get(index).filter(|mark| !mark.content.is_empty());
+    let width_of =
+        |index: usize| titles[index].width() + 2 + mark(index).map_or(0, |m| m.width() + 1);
     let room = area.width as usize;
     // The tabs shown from `first`: as many as fit, leaving a column for each … needed.
     let shown = |first: usize| {
@@ -67,10 +76,10 @@ pub fn tab_line(titles: &[String], active: usize, area: Rect) -> (Line<'static>,
         let mut end = first;
         while end < titles.len() {
             let more = usize::from(end + 1 < titles.len());
-            if used + width_of(&titles[end]) + more > room {
+            if used + width_of(end) + more > room {
                 break;
             }
-            used += width_of(&titles[end]);
+            used += width_of(end);
             end += 1;
         }
         end
@@ -90,13 +99,21 @@ pub fn tab_line(titles: &[String], active: usize, area: Rect) -> (Line<'static>,
         x += 1;
     }
     for (index, title) in titles.iter().enumerate().take(end).skip(first) {
-        let width = width_of(title) as u16;
+        let width = width_of(index) as u16;
         let style = if index == active {
             Style::new().fg(Color::Black).bg(Color::Gray)
         } else {
             Style::new().fg(Color::Gray)
         };
         spans.push(Span::styled(format!(" {title} "), style));
+        if let Some(mark) = mark(index) {
+            let colors = match index == active && mark.style.bg.is_none() {
+                true => style,
+                false => style.patch(mark.style),
+            };
+            spans.push(Span::styled(mark.content.clone(), colors));
+            spans.push(Span::styled(" ", style));
+        }
         hits.push((index, Rect::new(x, area.y, width, 1)));
         x += width;
     }

@@ -36,6 +36,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::claude;
 use crate::commands;
 use crate::explorer::{self, Explorer};
+use crate::git;
 use crate::keymap::{self, Action, Command, Place, Popover};
 use crate::live::{self, Run, Update};
 use crate::modal::{Modal, Then, draw_modal, draw_shell, rank};
@@ -90,6 +91,10 @@ const MESSAGE_SECONDS: u32 = 5;
 const QUOTES_STALE: Duration = Duration::from_secs(3 * 60);
 /// How often the watchlist's quotes refresh.
 const QUOTES_EVERY: Duration = Duration::from_secs(60);
+/// Seconds between checks of the project's git status, for the footer.
+const GIT_CHECK_EVERY: u32 = 2;
+/// The longest branch name the footer shows whole.
+const BRANCH_CHARS: usize = 24;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -117,6 +122,8 @@ pub enum Event {
     SkillsUsed(String, HashSet<String>),
     /// Attached to a live run: the run so far, and the stream to send it `stop` on.
     Attached(Run, UnixStream),
+    /// The project's git status, or `None` outside a repository.
+    Git(Option<git::Status>),
     /// What the live run attached to says.
     Live(Update),
     /// An OANDA account as it was read, for its tab.
@@ -281,6 +288,8 @@ struct TextSelection {
     end: (u16, u16),
     /// Set when the mouse is released. The next draw reads the text and copies it.
     copy: bool,
+    /// The text highlighted in the last draw, for Ctrl+C.
+    text: String,
 }
 
 /// Follows the live run behind `stream`, through the app's channel.
@@ -407,6 +416,9 @@ pub struct App {
     busy: Option<String>,
     /// The next backtest, as the command line takes it.
     spec: String,
+    /// The project's git status, `None` outside a repository, and whether a check is running.
+    git: Option<git::Status>,
+    git_running: bool,
 }
 
 impl App {
@@ -463,6 +475,8 @@ impl App {
             edge_sent: None,
             window_asks: 0,
             busy: None,
+            git: None,
+            git_running: false,
             spec: String::new(),
         };
         app.monitor.live_spec = monitor::LIVE_SPEC.into();
@@ -677,7 +691,7 @@ impl App {
                     .map(Command::item)
                     .collect();
                 // A setting rather than Ctrl+B's command, which would move the focus first.
-                items.push(format!("{SHOW_EXPLORER:<46}Ctrl+B"));
+                items.push(keymap::row(SHOW_EXPLORER, "Ctrl+B"));
                 items.push(SHOW_MONITOR.to_owned());
                 items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
                 if self.in_window {
@@ -708,14 +722,13 @@ impl App {
                 )
             }
             Popover::Actions => {
-                let hidden = &self.explorer.actions()[self.explorer.actions_shown()..];
-                let items = (hidden.iter())
+                let (actions, shown, tab) = self.pane_actions();
+                let items = (actions[shown..].iter())
                     .map(|(title, _)| {
                         let (key, label) = title.split_once(' ').unwrap_or((title, ""));
-                        format!("{label:<16}{key}")
+                        keymap::row(label, key)
                     })
                     .collect();
-                let tab = explorer::TABS[self.explorer.tab];
                 (format!("More in {tab}"), items)
             }
         };
@@ -1137,6 +1150,9 @@ impl App {
             Event::Input(_) => {}
             Event::Tick => {
                 self.save_session();
+                if self.ticks.is_multiple_of(GIT_CHECK_EVERY) {
+                    self.check_git();
+                }
                 self.ticks = self.ticks.wrapping_add(1);
                 if std::mem::take(&mut self.resized) {
                     self.save_widths();
@@ -1145,6 +1161,7 @@ impl App {
                 let quotes = !self.explorer.quotes.is_empty();
                 self.needs_draw |= quotes && self.ticks.is_multiple_of(QUOTE_TURN);
                 self.expire_message();
+                self.needs_draw |= self.terms.tick(Instant::now());
                 self.tend_monitor();
             }
             // Those of a timeframe left before they came are dropped.
@@ -1210,6 +1227,11 @@ impl App {
                 }
                 self.needs_draw = true;
             }
+            Event::Git(status) => {
+                self.git_running = false;
+                self.needs_draw |= status != self.git;
+                self.git = status;
+            }
             Event::SkillsUsed(session, used) => {
                 let active = self.terms.programs().into_iter().find(|tab| tab.active);
                 if active.and_then(|tab| tab.session).as_deref() == Some(session.as_str()) {
@@ -1269,11 +1291,31 @@ impl App {
         if let Some(&(_, rect)) = footer {
             return Some(rect);
         }
-        if self.focus != Focus::Explorer {
-            return None;
+        let hits = match self.focus {
+            Focus::Explorer => &self.explorer.actions,
+            Focus::Monitor => &self.monitor.actions,
+            Focus::Terminal => return None,
+        };
+        let (actions, ..) = self.pane_actions();
+        let index = (actions.iter()).position(|&(_, code)| code == key.code)?;
+        hits.rect(index)
+    }
+
+    /// The focused pane's actions, how many its row shows, and the name of where they are, for
+    /// the popover of those that didn't fit. The Explorer's when the Terminal has the focus.
+    fn pane_actions(&self) -> (&'static [(&'static str, KeyCode)], usize, &'static str) {
+        match self.focus {
+            Focus::Monitor => (
+                self.monitor.actions(),
+                self.monitor.actions_shown(),
+                "Monitor",
+            ),
+            Focus::Explorer | Focus::Terminal => (
+                self.explorer.actions(),
+                self.explorer.actions_shown(),
+                explorer::TABS[self.explorer.tab],
+            ),
         }
-        let index = (self.explorer.actions().iter()).position(|&(_, code)| code == key.code)?;
-        self.explorer.actions.rect(index)
     }
 
     fn set_focus(&mut self, pane: Focus) {
@@ -1305,7 +1347,18 @@ impl App {
     fn on_key(&mut self, key: KeyEvent) {
         self.needs_draw = true;
         self.message = None;
-        self.selection = None;
+        // Any key puts the highlight away. Ctrl+C copies it, as in VS Code's terminal, rather
+        // than interrupt the program.
+        if let Some(selection) = self.selection.take()
+            && (key.code, key.modifiers) == (KeyCode::Char('c'), KeyModifiers::CONTROL)
+            && !selection.text.trim().is_empty()
+        {
+            self.message = Some(format!(
+                "Copied {} characters.",
+                selection.text.chars().count()
+            ));
+            return self.copy(selection.text);
+        }
         if self.modal.is_some() {
             self.on_modal_key(key);
         } else if !self.on_global_key(key) {
@@ -1397,6 +1450,7 @@ impl App {
             }
             Cmd::StartLive => self.go_live(false),
             Cmd::StopLive => self.message = Some(self.monitor.stop_live()),
+            Cmd::More => self.open_popover(Popover::Actions),
             Cmd::OandaAct(env, act) => {
                 self.modal = Some(match env {
                     Env::Practice => Modal::Confirm {
@@ -1735,18 +1789,25 @@ impl App {
         else {
             return;
         };
-        // The actions that didn't fit the Explorer's row, after those that did.
+        // The actions that didn't fit the focused pane's row, after those that did.
         if matches!(then, Then::Popover(Popover::Actions)) {
-            let shown_actions = self.explorer.actions_shown();
+            let (actions, shown_actions, _) = self.pane_actions();
             let picked = shown.get(*selected).map(|&row| shown_actions + row);
             if let Some(Modal::Pick { anchor, .. }) = self.modal.take() {
                 self.anchor = self.anchor.or(anchor);
             }
-            if let Some(&(_, code)) = picked.and_then(|index| self.explorer.actions().get(index)) {
-                let cmd = self
-                    .explorer
-                    .on_key(KeyEvent::new(code, KeyModifiers::NONE));
-                self.explorer_cmd(cmd);
+            if let Some(&(_, code)) = picked.and_then(|index| actions.get(index)) {
+                let key = KeyEvent::new(code, KeyModifiers::NONE);
+                match self.focus {
+                    Focus::Monitor => {
+                        let cmd = self.monitor.on_key(key);
+                        self.monitor_cmd(cmd);
+                    }
+                    _ => {
+                        let cmd = self.explorer.on_key(key);
+                        self.explorer_cmd(cmd);
+                    }
+                }
             }
             return;
         }
@@ -2113,7 +2174,10 @@ impl App {
                     self.selection = None;
                 }
             }
-            Some(Focus::Monitor) => self.monitor.on_mouse(mouse),
+            Some(Focus::Monitor) => {
+                let cmd = self.monitor.on_mouse(mouse);
+                self.monitor_cmd(cmd);
+            }
             None => {}
         }
     }
@@ -2182,6 +2246,7 @@ impl App {
                     start: position,
                     end: position,
                     copy: false,
+                    text: String::new(),
                 });
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -2235,7 +2300,9 @@ impl App {
             return;
         }
         let text = read_selection(frame.buffer_mut(), rect, selection.start, selection.end);
-        if std::mem::take(&mut selection.copy) && !text.trim().is_empty() {
+        let copy = std::mem::take(&mut selection.copy);
+        selection.text = text.clone();
+        if copy && !text.trim().is_empty() {
             self.message = Some(format!("Copied {} characters.", text.chars().count()));
             self.copy(text);
         }
@@ -2397,6 +2464,17 @@ impl App {
         frame.render_widget(Paragraph::new(Line::from(line)), info_area);
     }
 
+    /// Checks the project's git status on a worker thread, one check at a time.
+    fn check_git(&mut self) {
+        if std::mem::replace(&mut self.git_running, true) {
+            return;
+        }
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::Git(git::status(&root)));
+        });
+    }
+
     fn project_name(&self) -> String {
         (self.root.file_name()).map_or_else(
             || self.root.display().to_string(),
@@ -2408,6 +2486,32 @@ impl App {
     /// opens the Project's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
+        if let Some(git) = &self.git {
+            let branch = Style::new().fg(theme::BRANCH);
+            if let Some(name) = &git.branch {
+                let name = match name.chars().nth(BRANCH_CHARS) {
+                    Some(_) => name.chars().take(BRANCH_CHARS - 1).collect::<String>() + "…",
+                    None => name.clone(),
+                };
+                spans.push((Span::styled(format!(" ⎇ {name}"), branch), Popover::Project));
+            }
+            if let Some((ahead, behind)) = git.upstream
+                && (ahead, behind) != (0, 0)
+            {
+                let text = format!(" ↑{ahead} ↓{behind}");
+                spans.push((Span::styled(text, branch), Popover::Project));
+            }
+            spans.push(match git.changed {
+                0 => (
+                    Span::styled("  ✓ clean", Style::new().fg(theme::RISE)),
+                    Popover::Project,
+                ),
+                count => (
+                    Span::styled(format!("  ● {count} changed"), Style::new().fg(theme::NOTE)),
+                    Popover::Project,
+                ),
+            });
+        }
         if let Some(run) = self.monitor.live.as_ref().filter(|run| run.running) {
             let name = run.spec.split_whitespace().next().unwrap_or_default();
             let style = Style::new().fg(theme::RISE);

@@ -4,6 +4,7 @@ mod app;
 mod claude;
 mod commands;
 mod explorer;
+mod git;
 mod keymap;
 mod live;
 mod modal;
