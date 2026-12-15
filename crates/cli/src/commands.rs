@@ -690,6 +690,119 @@ pub fn walk(catalog: &Catalog, words: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
+pub const MC_USAGE: &str = "mc NAME --symbols A,B [backtest's options…] [--paths 10000] [--seed 1]
+         Monte Carlo: backtests the strategy and keeps the run, as backtest does, then draws
+         its closed trades at random, with replacement, as many as it made, --paths times,
+         each trade's PnL a share of the equity before it. Lists how total return and max
+         drawdown spread over the paths, beside the trades as they came, and how many of the
+         paths lost. Trades only, before fees: a position still open at the end, and moves
+         within a trade, don't count, and trades that overlap count one after the other.";
+
+/// The most paths one Monte Carlo draws.
+const MOST_PATHS: u64 = 1_000_000;
+
+/// Backtests the strategy `words` describe, keeping the run, then draws its trades at random
+/// into many paths, and lists how they spread.
+pub fn mc(catalog: &Catalog, words: &[String]) -> Result<String, String> {
+    let (words, paths, seed) = mc_words(words)?;
+    let ran = backtest(catalog, &words)?;
+    let mut out = report_text(&ran);
+    let trades = &ran.report.trade_returns;
+    if trades.is_empty() {
+        return Ok(out + "no closed trades to draw from\n");
+    }
+    let started = Instant::now();
+    let drawn = draw(trades, paths, seed);
+    let elapsed = started.elapsed();
+    let (mut totals, mut drawdowns): (Vec<f64>, Vec<f64>) = drawn.into_iter().unzip();
+    totals.sort_by(f64::total_cmp);
+    drawdowns.sort_by(f64::total_cmp);
+    let (total, drawdown) = compounded(trades.iter().copied());
+    let shares = [0.05, 0.25, 0.5, 0.75, 0.95];
+    out += &format!("\n{:>14}{:>11}", "", "as traded");
+    for share in shares {
+        out += &format!("{:>10}%", share * 100.0);
+    }
+    for (name, done, sorted) in [
+        ("total_return", total, &totals),
+        ("max_drawdown", drawdown, &drawdowns),
+    ] {
+        out += &format!("\n{name:>14}{:>11}", stats::format(name, done));
+        for share in shares {
+            out += &format!("{:>11}", stats::format(name, percentile(sorted, share)));
+        }
+    }
+    let lost = totals.iter().filter(|total| **total < 0.0).count();
+    out += &format!(
+        "\n{} trades drawn {paths} times (seed {seed}): {} of the paths lost, in {:.2} s\n",
+        trades.len(),
+        stats::format("total_return", lost as f64 / paths as f64),
+        elapsed.as_secs_f64()
+    );
+    Ok(out)
+}
+
+/// `words` without mc's own: `--paths` and `--seed`.
+fn mc_words(words: &[String]) -> Result<(Vec<String>, u64, u64), String> {
+    let (mut rest, mut paths, mut seed) = (Vec::new(), 10_000, 1);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+        match word.as_str() {
+            "--paths" => match value()?.parse() {
+                Ok(n) if (1..=MOST_PATHS).contains(&n) => paths = n,
+                _ => return Err(format!("--paths is a number from 1 to {MOST_PATHS}")),
+            },
+            "--seed" => seed = value()?.parse().map_err(|_| "--seed is a whole number")?,
+            _ => rest.push(word.clone()),
+        }
+    }
+    Ok((rest, paths, seed))
+}
+
+/// The total return and max drawdown of `paths` draws of `trades`, as many as there are, with
+/// replacement. Each path has its own stream of random numbers, from `seed`, so they're the
+/// same on any number of threads.
+fn draw(trades: &[f64], paths: u64, seed: u64) -> Vec<(f64, f64)> {
+    (0..paths)
+        .into_par_iter()
+        .map(|path| {
+            let mut state = splitmix(&mut (seed ^ path.rotate_left(32)));
+            let mut pick = || {
+                let random = splitmix(&mut state) as u128;
+                trades[((random * trades.len() as u128) >> 64) as usize]
+            };
+            compounded((0..trades.len()).map(|_| pick()))
+        })
+        .collect()
+}
+
+/// The total return and max drawdown of trading `returns` in turn, each a share of the equity
+/// before it. Equity stops at nothing.
+fn compounded(returns: impl Iterator<Item = f64>) -> (f64, f64) {
+    let (mut equity, mut peak, mut drawdown) = (1.0_f64, 1.0_f64, 0.0_f64);
+    for share in returns {
+        equity = (equity * (1.0 + share)).max(0.0);
+        peak = peak.max(equity);
+        drawdown = drawdown.max(1.0 - equity / peak);
+    }
+    (equity - 1.0, drawdown)
+}
+
+/// splitmix64: the next of the stream of random numbers `state` is at.
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The value `share` of the way through `sorted`, to the nearest.
+fn percentile(sorted: &[f64], share: f64) -> f64 {
+    sorted[((sorted.len() - 1) as f64 * share).round() as usize]
+}
+
 /// `words` without walk's own: `--train` and `--test`, which it needs.
 fn walk_words(words: &[String]) -> Result<(Vec<String>, Span, Span), String> {
     let (mut rest, mut train, mut test) = (Vec::new(), None, None);
@@ -1737,6 +1850,48 @@ mod tests {
         };
         assert_eq!(picked(lines[3]), picked(changed[3]), "{walked}");
 
+        // Monte Carlo keeps the backtest, and starts from its trades as they came.
+        let runs = catalog.runs().unwrap().len();
+        let drawn = mc(
+            &catalog,
+            &words("sma_cross --symbols TEST fast=5 slow=20 --paths 500"),
+        )
+        .unwrap();
+        let kept = catalog.runs().unwrap();
+        assert_eq!(
+            (kept.len(), kept[0].spec.as_str()),
+            (runs + 1, "sma_cross --symbols TEST fast=5 slow=20")
+        );
+        let trades = backtest(&catalog, &words(&kept[0].spec))
+            .unwrap()
+            .report
+            .trade_returns;
+        let (total, drawdown) = compounded(trades.iter().copied());
+        let table: Vec<Vec<&str>> = (drawn.lines().rev().skip(1).take(2))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            table[1][..2],
+            ["total_return", &stats::format("total_return", total)]
+        );
+        assert_eq!(
+            table[0][..2],
+            ["max_drawdown", &stats::format("max_drawdown", drawdown)]
+        );
+        let last = drawn.lines().last().unwrap();
+        assert!(
+            last.starts_with(&format!(
+                "{} trades drawn 500 times (seed 1): ",
+                trades.len()
+            )),
+            "{drawn}"
+        );
+        let up: Vec<f64> = table[1][2..]
+            .iter()
+            .map(|cell| cell.trim_end_matches('%').parse().unwrap())
+            .collect();
+        assert!(up.is_sorted(), "{drawn}");
+
         // Buy and hold needs no warm-up, so each step's spans give what backtest does.
         let walked = walk(
             &catalog,
@@ -1801,6 +1956,61 @@ mod tests {
         assert!(walk_words(&words("x --train 2y --test 1y --top 3")).is_err());
         let curves: [&[(Ts, f64)]; 3] = [&[(1, 100.0), (2, 110.0)], &[], &[(3, 55.0), (4, 44.0)]];
         assert_eq!(joined(curves), [(1, 100.0), (2, 110.0), (4, 88.0)]);
+    }
+
+    #[test]
+    fn monte_carlo_draws_trades_with_replacement() {
+        let (total, drawdown) = compounded([0.1, -0.5, 0.2].into_iter());
+        assert!(
+            (total - -0.34).abs() < 1e-12 && drawdown == 0.5,
+            "{total} {drawdown}"
+        );
+        assert_eq!(compounded([-1.5, 0.5].into_iter()), (-1.0, 1.0), "ruined");
+        assert_eq!(compounded([].into_iter()), (0.0, 0.0));
+        let sorted = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let shares = [0.05, 0.5, 0.95].map(|share| percentile(&sorted, share));
+        assert_eq!(shares, [1.0, 3.0, 5.0]);
+        let once = compounded([0.1].into_iter());
+        assert!(draw(&[0.1], 50, 1).iter().all(|&path| path == once));
+        // Two trades: both up a quarter of the time, both down a quarter, one each the rest.
+        let drawn = draw(&[0.1, -0.1], 4_000, 7);
+        let share = |total: f64| {
+            let count = drawn
+                .iter()
+                .filter(|(t, _)| (t - total).abs() < 1e-9)
+                .count();
+            count as f64 / drawn.len() as f64
+        };
+        let shares = [share(0.21), share(-0.01), share(-0.19)];
+        assert!((shares[0] - 0.25).abs() < 0.03, "{shares:?}");
+        assert!((shares[1] - 0.5).abs() < 0.03, "{shares:?}");
+        assert!(
+            (shares.iter().sum::<f64>() - 1.0).abs() < 1e-12,
+            "{shares:?}"
+        );
+        assert_eq!(
+            drawn,
+            draw(&[0.1, -0.1], 4_000, 7),
+            "the same seed, the same paths"
+        );
+        assert_ne!(drawn, draw(&[0.1, -0.1], 4_000, 8));
+        let one_thread = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        assert_eq!(drawn, one_thread.install(|| draw(&[0.1, -0.1], 4_000, 7)));
+        let (rest, paths, seed) = mc_words(&words("x --paths 50 a=1 --seed 9")).unwrap();
+        assert_eq!((rest, paths, seed), (words("x a=1"), 50, 9));
+        assert_eq!(mc_words(&words("x")).unwrap().1, 10_000);
+        for bad in [
+            "--paths 0",
+            "--paths 1000001",
+            "--paths x",
+            "--seed -1",
+            "--seed",
+        ] {
+            assert!(mc_words(&words(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]
