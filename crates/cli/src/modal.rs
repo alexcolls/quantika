@@ -9,16 +9,22 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, RenderDirection, Sparkline};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::keymap::{Popover, split_row};
 use crate::term::{Term, button_style};
 use crate::theme;
 use crate::ui::{TabHits, tab_line};
+use crate::usage::Tile;
 
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;
+/// The Stats popover's small charts: each one's size, as many a row, and room for so many.
+const TILE_WIDTH: u16 = 20;
+const TILE_HEIGHT: u16 = 8;
+const TILE_COLUMNS: u16 = 3;
+const TILES: usize = 6;
 /// The Project popover's shell, borders included.
 const SHELL_WIDTH: u16 = 92;
 const SHELL_HEIGHT: u16 = 18;
@@ -287,14 +293,15 @@ pub fn rank(items: &[String], filter: &str) -> Vec<usize> {
 }
 
 /// A footer popover: a list right above its button, or in the middle when F1 opened it, under
-/// its `tabs` if it has any, with the active one's index. Its settings have a ✓ when `is_set`,
-/// given each row's index in `items` and its text. Returns where it is, where each row is and
-/// where each tab is.
+/// its `tabs` if it has any, with the active one's index, or else small charts, `tiles`. Its
+/// settings have a ✓ when `is_set`, given each row's index in `items` and its text. Returns
+/// where it is, where each row is and where each tab is.
 fn draw_popover(
     frame: &mut Frame,
     modal: &Modal,
     is_set: &dyn Fn(usize, &str) -> Option<bool>,
     tabs: Option<(&[String], usize)>,
+    tiles: Option<&[Tile]>,
 ) -> (Rect, TabHits, TabHits) {
     let Modal::Pick {
         title,
@@ -310,16 +317,27 @@ fn draw_popover(
     };
     let keys = matches!(then, Then::Popover(kind) if kind.shows_keys());
     let screen = frame.area();
-    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16 + u16::from(tabs.is_some());
-    let widest = (shown.iter().take(200))
-        .map(|&index| row_width(&items[index], keys))
-        .max()
-        .unwrap_or(0) as u16;
-    // Borders, the ✓ and a space on the right.
-    let width = (widest + 5)
-        .max(title.width() as u16 + 6)
-        .clamp(24, 76)
-        .min(screen.width);
+    let (rows, width) = match tiles {
+        Some(tiles) => {
+            let columns = (screen.width.saturating_sub(2) / TILE_WIDTH).clamp(1, TILE_COLUMNS);
+            let count = tiles.len().max(TILES) as u16;
+            (
+                count.div_ceil(columns) * TILE_HEIGHT,
+                (columns * TILE_WIDTH + 2).max(title.width() as u16 + 6),
+            )
+        }
+        None => {
+            let widest = (shown.iter().take(200))
+                .map(|&index| row_width(&items[index], keys))
+                .max()
+                .unwrap_or(0) as u16;
+            // Borders, the ✓ and a space on the right.
+            let width = (widest + 5).max(title.width() as u16 + 6).clamp(24, 76);
+            (shown.len().clamp(1, POPOVER_ROWS) as u16, width)
+        }
+    };
+    let rows = rows + u16::from(tabs.is_some());
+    let width = width.min(screen.width);
     let area = match anchor {
         Some(anchor) => beside(*anchor, width, rows + 2, screen),
         None => {
@@ -351,6 +369,10 @@ fn draw_popover(
         inner.height -= 1;
     }
     if inner.is_empty() {
+        return (area, TabHits(hits), tab_hits);
+    }
+    if let Some(tiles) = tiles {
+        draw_tiles(frame, tiles, inner);
         return (area, TabHits(hits), tab_hits);
     }
     if shown.is_empty() {
@@ -410,6 +432,83 @@ pub(crate) fn beside(at: Rect, width: u16, height: u16, screen: Rect) -> Rect {
         let top = at.bottom().clamp(screen.y, screen.bottom());
         Rect::new(x, top, width, height.min(screen.bottom() - top))
     }
+}
+
+/// The Stats popover's small square charts, as many a row as fit in `area`.
+fn draw_tiles(frame: &mut Frame, tiles: &[Tile], area: Rect) {
+    if tiles.is_empty() {
+        let wait = Paragraph::new(" Measuring...").style(Style::new().fg(theme::MUTED));
+        frame.render_widget(wait, area);
+    }
+    let columns = (area.width / TILE_WIDTH).max(1);
+    for (index, tile) in tiles.iter().enumerate() {
+        let (column, row) = (index as u16 % columns, index as u16 / columns);
+        let x = area.x + column * TILE_WIDTH;
+        let y = area.y + row * TILE_HEIGHT;
+        let rect = Rect::new(x, y, TILE_WIDTH, TILE_HEIGHT).intersection(area);
+        if !rect.is_empty() {
+            draw_tile(frame, tile, rect);
+        }
+    }
+}
+
+/// A small chart: its title on the border, the value now and its detail, then the values
+/// before as bars, newest on the right, or its lines of text.
+fn draw_tile(frame: &mut Frame, tile: &Tile, area: Rect) {
+    let muted = Style::new().fg(theme::MUTED);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(muted)
+        .title(Span::styled(
+            format!(" {} ", tile.title),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    let gap = usize::from(inner.width).saturating_sub(tile.value.width() + tile.detail.width());
+    let head = Line::from(vec![
+        Span::styled(
+            tile.value.clone(),
+            Style::new()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(gap.max(1))),
+        Span::styled(tile.detail.clone(), muted),
+    ]);
+    frame.render_widget(Paragraph::new(head), Rect { height: 1, ..inner });
+    let body = Rect {
+        y: inner.y + 1,
+        height: inner.height - 1,
+        ..inner
+    };
+    if !tile.lines.is_empty() {
+        let lines: Vec<Line> = tile
+            .lines
+            .iter()
+            .map(|line| Line::raw(line.clone()))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), body);
+        return;
+    }
+    let newest: Vec<u64> = (tile.history.iter().rev())
+        .take(usize::from(body.width))
+        .copied()
+        .collect();
+    // Room above the highest, so a steady value doesn't look like a full one.
+    let max = match tile.max {
+        0 => (newest.iter().copied().max().unwrap_or(0) * 5).div_ceil(4),
+        max => max,
+    };
+    let bars = Sparkline::default()
+        .data(&newest)
+        .max(max.max(1))
+        .direction(RenderDirection::RightToLeft)
+        .style(Style::new().fg(theme::accent()));
+    frame.render_widget(bars, body);
 }
 
 /// How wide a list's row is drawn: with its keys as a keycap when `keys`, and a space after.
@@ -508,20 +607,21 @@ pub fn draw_shell(
 }
 
 /// Draws the popup, by the button at `anchor` that opened it, or else in the middle of the
-/// screen, with a popover's `tabs`. Returns where it is and, for a list, where each row is, and
-/// where each tab is.
+/// screen, with a popover's `tabs` or `tiles`. Returns where it is and, for a list, where each
+/// row is, and where each tab is.
 pub fn draw_modal(
     frame: &mut Frame,
     modal: &Modal,
     anchor: Option<Rect>,
     is_set: &dyn Fn(usize, &str) -> Option<bool>,
     tabs: Option<(&[String], usize)>,
+    tiles: Option<&[Tile]>,
 ) -> (Rect, TabHits, TabHits) {
     match modal {
         Modal::Pick {
             then: Then::Popover(_),
             ..
-        } => return draw_popover(frame, modal, is_set, tabs),
+        } => return draw_popover(frame, modal, is_set, tabs, tiles),
         // Drawn by `draw_shell`, which changes its size.
         Modal::Shell { .. } => return (Rect::default(), TabHits::default(), TabHits::default()),
         _ => {}

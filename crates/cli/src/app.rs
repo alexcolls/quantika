@@ -45,6 +45,7 @@ use crate::skills;
 use crate::term::{self, Kind, Terminals};
 use crate::theme;
 use crate::ui::TabHits;
+use crate::usage;
 use crate::welcome::{self, home};
 
 /// Columns a pane keeps when the border beside it is dragged.
@@ -130,6 +131,10 @@ pub enum Event {
     Attached(Run, UnixStream),
     /// The project's git status, or `None` outside a repository.
     Git(Option<git::Status>),
+    /// The Stats popover's Data rows, from `usage::collect`.
+    Stats(Vec<String>),
+    /// The Stats popover's charts, from `stats::watch`.
+    Usage(usage::Usage),
     /// What the live run attached to says.
     Live(Update),
 }
@@ -409,7 +414,7 @@ pub struct App {
     /// The window's opacity in percent, and whether this runs in the Quantika window, which can
     /// change it.
     opacity: u8,
-    in_window: bool,
+    pub in_window: bool,
     /// What the Quantika window was last told of where Alt+←/→ would leave Quantika, and how many
     /// times it was asked to do something, to tell each ask from the last.
     edge_sent: Option<&'static str>,
@@ -421,6 +426,12 @@ pub struct App {
     /// The project's git status, `None` outside a repository, and whether a check is running.
     git: Option<git::Status>,
     git_running: bool,
+    /// The Stats popover's last Data rows, its tab (an index into `usage::TABS`), its charts, and
+    /// where a popover's tabs were drawn, for clicks.
+    stats: Vec<String>,
+    stats_tab: usize,
+    usage: usage::Usage,
+    modal_tabs: TabHits,
 }
 
 impl App {
@@ -479,6 +490,10 @@ impl App {
             busy: None,
             git: None,
             git_running: false,
+            stats: Vec::new(),
+            stats_tab: usage::DATA,
+            usage: usage::Usage::default(),
+            modal_tabs: TabHits::default(),
             spec: String::new(),
         };
         app.monitor.live_spec = monitor::LIVE_SPEC.into();
@@ -714,6 +729,13 @@ impl App {
                 let mut items: Vec<String> = themes.map(|name| format!("{THEME}{name}")).collect();
                 items.extend((theme::ACCENTS.iter()).map(|(name, _)| format!("{ACCENT}{name}")));
                 ("Theme and accent color".to_owned(), items)
+            }
+            Popover::Stats => {
+                self.count_stats();
+                (
+                    format!("Stats: {}", self.project_name()),
+                    self.stats_items(),
+                )
             }
             Popover::Skills => {
                 self.find_skills();
@@ -1232,6 +1254,15 @@ impl App {
                     _ => self.terms.on_exit(id),
                 }
                 self.needs_draw = true;
+            }
+            Event::Stats(rows) => {
+                self.stats = rows;
+                self.refresh_stats();
+            }
+            Event::Usage(usage) => {
+                self.usage = usage;
+                self.needs_draw |=
+                    self.stats_tab != usage::DATA && self.popover() == Some(Popover::Stats);
             }
             Event::Git(status) => {
                 self.git_running = false;
@@ -1800,6 +1831,9 @@ impl App {
                     KeyCode::Esc => return self.close_modal(),
                     KeyCode::Enter => return self.choose(),
                     KeyCode::Tab => return self.toggle_skill(),
+                    KeyCode::Left | KeyCode::Right => {
+                        return self.step_tab(key.code == KeyCode::Right);
+                    }
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(last),
                     KeyCode::PageUp => *selected = selected.saturating_sub(10),
@@ -1923,6 +1957,7 @@ impl App {
             return;
         }
         let row = self.modal_hits.at(mouse.column, mouse.row);
+        let tab = self.modal_tabs.at(mouse.column, mouse.row);
         let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
         // The ✓ column, inside the border.
         let on_check = mouse.column <= self.modal_area.x + 2;
@@ -1950,6 +1985,9 @@ impl App {
             MouseEventKind::ScrollDown if inside => *selected = (*selected + 1).min(last),
             MouseEventKind::Down(MouseButton::Left) => {
                 self.needs_draw = true;
+                if let Some(tab) = tab {
+                    return self.pick_tab(tab);
+                }
                 if let Some(row) = row {
                     *selected = row;
                     if open == Some(Popover::Skills) && on_check {
@@ -2364,6 +2402,11 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        // The machine is measured only while the Stats popover is open.
+        usage::show(match self.popover() {
+            Some(Popover::Stats) => self.stats_tab,
+            _ => usage::CLOSED,
+        });
         let (explorer, monitor) = self.shown_widths();
         self.areas = Areas::compute(
             frame.area(),
@@ -2414,8 +2457,20 @@ impl App {
                 } => self.skills.mark(index),
                 _ => self.is_set(item),
             };
-            (self.modal_area, self.modal_hits, _) =
-                draw_modal(frame, modal, self.anchor, &is_set, None);
+            let stats_tabs = usage::TABS.map(str::to_owned);
+            let (tabs, tiles) = match self.popover() {
+                Some(Popover::Stats) => {
+                    let tiles = match self.stats_tab {
+                        usage::MACHINE => Some(&self.usage.machine[..]),
+                        usage::QUANTIKA => Some(&self.usage.quantika[..]),
+                        _ => None,
+                    };
+                    (Some((&stats_tabs[..], self.stats_tab)), tiles)
+                }
+                _ => (None, None),
+            };
+            (self.modal_area, self.modal_hits, self.modal_tabs) =
+                draw_modal(frame, modal, self.anchor, &is_set, tabs, tiles);
         }
     }
 
@@ -2530,6 +2585,88 @@ impl App {
             .filter_map(|&(label, name)| Some((label, keymap::named(name)?)))
             .map(|(label, command)| (keymap::row(label, command.keys), command))
             .collect()
+    }
+
+    /// Sizes what the data home holds in the background, for the Stats popover.
+    fn count_stats(&self) {
+        let (tx, home) = (self.tx.clone(), self.catalog.home().to_owned());
+        thread::spawn(move || {
+            let _ = tx.send(Event::Stats(usage::collect(&home)));
+        });
+    }
+
+    /// The Stats popover's rows: the Data tab's, as the others draw charts instead.
+    fn stats_items(&self) -> Vec<String> {
+        if self.stats_tab != usage::DATA {
+            return Vec::new();
+        }
+        let bars: i64 = self.explorer.series.iter().map(|series| series.count).sum();
+        let bars = yahoo::format_price(bars as f64, 0);
+        let mut rows = vec![
+            usage::row(
+                "Series",
+                format!("{}, {bars} bars", self.explorer.series.len()),
+            ),
+            usage::row("Runs", self.runs.len()),
+        ];
+        if self.stats.is_empty() {
+            rows.push("Counting...".to_owned());
+        }
+        rows.extend(self.stats.iter().cloned());
+        rows
+    }
+
+    /// Puts the Stats popover's rows for its tab in it, if it's open.
+    fn refresh_stats(&mut self) {
+        let rows = self.stats_items();
+        if let Some(Modal::Pick {
+            then: Then::Popover(Popover::Stats),
+            items,
+            filter,
+            shown,
+            selected,
+            ..
+        }) = &mut self.modal
+        {
+            *shown = rank(&rows, filter);
+            *items = rows;
+            *selected = (*selected).min(shown.len().saturating_sub(1));
+            self.needs_draw = true;
+        }
+    }
+
+    /// ← or → in a popover with tabs: the tab before or after, if there is one.
+    fn step_tab(&mut self, later: bool) {
+        let now = match self.popover() {
+            Some(Popover::Stats) => self.stats_tab,
+            _ => return,
+        };
+        let tab = match later {
+            true => Some(now + 1),
+            false => now.checked_sub(1),
+        };
+        if let Some(tab) = tab {
+            self.pick_tab(tab);
+        }
+    }
+
+    /// A popover's tab `tab`: the Stats popover's Data, Machine or Quantika.
+    fn pick_tab(&mut self, tab: usize) {
+        if self.popover() == Some(Popover::Stats) && tab < usage::TABS.len() {
+            self.stats_tab = tab;
+            self.refresh_stats();
+        }
+    }
+
+    /// The footer popover that's open, if one is.
+    fn popover(&self) -> Option<Popover> {
+        match self.modal {
+            Some(Modal::Pick {
+                then: Then::Popover(kind),
+                ..
+            }) => Some(kind),
+            _ => None,
+        }
     }
 
     /// Checks the project's git status on a worker thread, one check at a time.

@@ -14,6 +14,7 @@ mod skills;
 mod term;
 mod theme;
 mod ui;
+mod usage;
 mod welcome;
 
 use std::io::{self, IsTerminal, stdout};
@@ -314,7 +315,8 @@ fn event_loop(
         SetTitle(name.unwrap_or_else(|| "Quantika".into()))
     )?;
     let _ = std::env::set_current_dir(&root);
-    let mut app = App::new(root, catalog, tx);
+    let mut app = App::new(root, catalog, tx.clone());
+    usage::watch(tx, app.in_window);
     app.watch_quotes();
     app.restore_session();
     let mut next_frame = Instant::now();
