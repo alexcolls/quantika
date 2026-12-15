@@ -1,5 +1,6 @@
 //! Quantika's data: bar storage, the catalog, and the connectors that bring data in.
 
+pub mod alpaca;
 pub mod binance;
 pub mod catalog;
 pub mod hyperliquid;
