@@ -36,6 +36,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::claude;
 use crate::commands;
 use crate::explorer::{self, Explorer};
+use crate::form::{self, Form};
 use crate::git;
 use crate::keymap::{self, Action, Command, Place, Popover};
 use crate::live::{self, Run, Update};
@@ -863,10 +864,7 @@ impl App {
                 self.message = Some(format!("Copied {path}"));
                 self.copy(path);
             }
-            NEW_BACKTEST => {
-                self.keep_anchor();
-                self.backtest_prompt(self.spec.clone());
-            }
+            NEW_BACKTEST => self.backtest_form(&self.spec.clone()),
             LIVE_RUN => {
                 self.modal = None;
                 self.monitor.open_live();
@@ -884,14 +882,32 @@ impl App {
         }
     }
 
-    /// Asks for the backtest to run, with `spec` to edit.
-    fn backtest_prompt(&mut self, spec: String) {
-        let names: Vec<_> = quantika_strategies::ALL.iter().map(|s| s.name).collect();
-        let title = format!(
-            "Backtest: {} --symbols A,B [--interval 1d] [--from YYYY-MM-DD] [param=value…]",
-            names.join("|")
-        );
-        self.modal = Some(Modal::input(title, &spec, Then::Backtest));
+    /// Asks for the backtest to run, in a form filled in from `spec`.
+    fn backtest_form(&mut self, spec: &str) {
+        self.modal = Some(Modal::Form(Box::new(Form::new(form::Kind::Backtest, spec))));
+    }
+
+    /// Runs the form's backtest or starts its live run, if it checks out. Otherwise the form
+    /// stays open, saying what's wrong under the field it's about.
+    fn submit_form(&mut self) {
+        let Some(Modal::Form(form)) = &mut self.modal else {
+            return;
+        };
+        let Some(words) = form.check(&self.catalog) else {
+            return;
+        };
+        let kind = form.kind;
+        self.modal = None;
+        match kind {
+            form::Kind::Backtest => {
+                self.spec = words.join(" ");
+                self.backtest();
+            }
+            form::Kind::Live => {
+                self.monitor.live_spec = words.join(" ");
+                self.go_live(false);
+            }
+        }
     }
 
     /// Keeps the open popover's button, for what replaces it to open by the same one.
@@ -1540,7 +1556,7 @@ impl App {
                 self.message = Some("Refreshing the quotes".into());
             }
             Cmd::Timeframe(by) => self.step_timeframe(by),
-            Cmd::AskBacktest(spec) => self.backtest_prompt(spec),
+            Cmd::AskBacktest(spec) => self.backtest_form(&spec),
             Cmd::More => self.open_popover(Popover::Actions),
             Cmd::Account(env) => {
                 self.monitor.open_oanda(env);
@@ -1562,7 +1578,7 @@ impl App {
             Cmd::EditRun(id) => {
                 let spec = (self.runs.iter()).find(|run| run.id == id);
                 let spec = spec.map_or_else(|| self.spec.clone(), |run| run.spec.clone());
-                self.backtest_prompt(spec);
+                self.backtest_form(&spec);
             }
             Cmd::DeleteRun(id) => {
                 self.modal = Some(Modal::Confirm {
@@ -1571,9 +1587,8 @@ impl App {
                 });
             }
             Cmd::EditLive => {
-                let title = "Live: NAME --symbols binance:A,B or oanda:A,B [--interval 1m] \
-                             [--paper | --mainnet] [param=value…]";
-                self.modal = Some(Modal::input(title, &self.monitor.live_spec, Then::Live));
+                let form = Form::new(form::Kind::Live, &self.monitor.live_spec);
+                self.modal = Some(Modal::Form(Box::new(form)));
             }
             Cmd::StartLive => self.go_live(false),
             Cmd::StopLive => self.message = Some(self.monitor.stop_live()),
@@ -2031,6 +2046,17 @@ impl App {
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => self.modal = None,
                 _ => {}
             },
+            Modal::Form(form) => match form.on_key(key) {
+                form::Outcome::None => {}
+                form::Outcome::Cancel => {
+                    // What was typed into a backtest's form is there next time.
+                    if form.kind == form::Kind::Backtest {
+                        self.spec = form.words().join(" ");
+                    }
+                    self.modal = None;
+                }
+                form::Outcome::Submit => self.submit_form(),
+            },
             Modal::Input { input, .. } => match key.code {
                 KeyCode::Esc => self.modal = None,
                 KeyCode::Enter => {
@@ -2178,6 +2204,14 @@ impl App {
             return;
         }
         let row = self.modal_hits.at(mouse.column, mouse.row);
+        // A form keeps what was typed into it: only Esc closes it.
+        if let Some(Modal::Form(form)) = &mut self.modal {
+            if let (MouseEventKind::Down(MouseButton::Left), Some(row)) = (mouse.kind, row) {
+                self.needs_draw = true;
+                form.click(row);
+            }
+            return;
+        }
         let tab = self.modal_tabs.at(mouse.column, mouse.row);
         let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
         // The ✓ column, inside the border.
@@ -2318,24 +2352,12 @@ impl App {
                 };
                 self.fetch(symbol_text(symbol), interval, from);
             }
-            Then::Backtest => {
-                if !value.trim().is_empty() {
-                    self.spec = value.trim().to_owned();
-                    self.backtest();
-                }
-            }
             Then::Chart => {
                 let symbol = symbol_text(value);
                 if !symbol.is_empty() {
                     commands::split_symbol(&symbol)?;
                     self.monitor.open_chart(&symbol, None);
                     self.set_focus(Focus::Monitor);
-                }
-            }
-            Then::Live => {
-                if !value.trim().is_empty() {
-                    self.monitor.live_spec = value.trim().to_owned();
-                    self.go_live(false);
                 }
             }
             Then::Mainnet if value.trim() == "yes" => self.go_live(true),
@@ -2428,6 +2450,7 @@ impl App {
         self.needs_draw = true;
         match &mut self.modal {
             Some(Modal::Input { input, .. }) => input.insert(text),
+            Some(Modal::Form(form)) => form.paste(text),
             Some(Modal::Pick {
                 items,
                 filter,
