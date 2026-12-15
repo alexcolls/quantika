@@ -67,9 +67,8 @@ pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<P
     // The saved theme and window opacity, as the app has them. `main` puts the terminal's own
     // colors back on the way out.
     let mut look = String::new();
-    if let Some(name) = settings["theme"]
-        .as_str()
-        .filter(|name| *name != theme::OWN)
+    let name = settings["theme"].as_str().unwrap_or(theme::DEFAULT);
+    if name != theme::OWN
         && let Some(colors) = theme::sequence(name)
     {
         look += &colors;
