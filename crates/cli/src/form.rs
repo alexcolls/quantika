@@ -154,7 +154,7 @@ impl Form {
             interval,
         ];
         if kind == Kind::Live {
-            let modes = vec!["Test account", "Paper", "Mainnet"];
+            let modes = vec!["Test account", "Simulator", "Mainnet"];
             fields.push(Field::choice("Mode", Part::Mode, modes));
         }
         fields.push(Field::text("From", Part::Option("--from"), "YYYY-MM-DD"));
@@ -217,7 +217,7 @@ impl Form {
                 }
                 Some((at, Part::Switch(_))) => self.fields[at].set("yes"),
                 Some((at, _)) => self.fields[at].set(word.split_once('=').unwrap_or_default().1),
-                None if word == "--paper" => self.set(Part::Mode, "Paper"),
+                None if word == "--paper" => self.set(Part::Mode, "Simulator"),
                 None if word == "--mainnet" => self.set(Part::Mode, "Mainnet"),
                 None => {
                     rest.push(word);
@@ -282,7 +282,7 @@ impl Form {
                 Part::Param(name, default) if !value.is_empty() && value.parse() != Ok(default) => {
                     words.push(format!("{name}={value}"))
                 }
-                Part::Mode if value == "Paper" => words.push("--paper".to_owned()),
+                Part::Mode if value == "Simulator" => words.push("--paper".to_owned()),
                 Part::Mode if value == "Mainnet" => words.push("--mainnet".to_owned()),
                 Part::Rest => words.extend(value.split_whitespace().map(str::to_owned)),
                 _ => {}
