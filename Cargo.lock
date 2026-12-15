@@ -1617,6 +1617,7 @@ dependencies = [
  "base64ct",
  "ed25519-dalek",
  "futures-util",
+ "ibapi",
  "k256",
  "quantika-core",
  "quantika-data",
