@@ -4,6 +4,15 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.10.0](https://github.com/nexow-ai/quantika/compare/v0.9.0...v0.10.0) (2026-12-15)
+
+### Features
+
+* **cli:** fetch, chart and trade alpaca: symbols ([ae9d068](https://github.com/nexow-ai/quantika/commit/ae9d0686e2692e61bd892f01f6de9d27e2c566cb))
+* **core:** read and write RFC 3339 times ([d4decd4](https://github.com/nexow-ai/quantika/commit/d4decd4aed8124f070686516f5266f1cc82c4a27))
+* **data:** add Alpaca US stocks' bars and live feed ([ac8c2a3](https://github.com/nexow-ai/quantika/commit/ac8c2a3786359a25d5e3077aace5af5f4ddaa130))
+* **exec:** trade US stocks at Alpaca ([9b7e093](https://github.com/nexow-ai/quantika/commit/9b7e09378a65fcd5e7b3399ae6ea3c034365f3fe))
+
 ## [0.9.0](https://github.com/nexow-ai/quantika/compare/v0.8.1...v0.9.0) (2026-12-15)
 
 ### Features
