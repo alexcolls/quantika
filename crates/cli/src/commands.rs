@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
+use quantika_core::time::{DAY, MINUTE, civil_from_days, days_from_civil};
+use quantika_core::time::{fmt_date, fmt_ts, now, parse_date};
 use quantika_core::{AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Ts};
 use quantika_data::binance::{self, Market};
 use quantika_data::oanda::{self, Env};
@@ -509,6 +510,267 @@ pub fn sweep(catalog: &Catalog, words: &[String]) -> Result<String, String> {
         given.join(" ")
     );
     Ok(out)
+}
+
+pub const WALK_USAGE: &str =
+    "walk NAME --symbols A,B [backtest's options…] param=5,10,20 … --train 2y --test 6m
+         [--by sharpe]
+         Walk-forward: picks the parameters best by --by over each --train span, as sweep
+         does, then runs them over the --test span after it, a --test span later each time,
+         from --from or the first bar until --to or the last. Spans are in d, w, m or y. Each
+         run warms up on the bars before its span without trading. Lists each pick and how it
+         did, then the test spans joined: how the picks did on bars they weren't picked on.";
+
+/// One walk-forward step: the parameters best over a training span, and how they did there
+/// and over the test span after it.
+struct Fold {
+    train_from: Ts,
+    test_from: Ts,
+    test_to: Ts,
+    params: Vec<(String, f64)>,
+    trained: Vec<(&'static str, f64)>,
+    tested: Report,
+}
+
+/// Walks the strategy `words` describe forward: the best of its parameters' values over each
+/// training span, run over the test span after it.
+pub fn walk(catalog: &Catalog, words: &[String]) -> Result<String, String> {
+    let (words, train, test) = walk_words(words)?;
+    let (words, axes, by, _) = sweep_words(&words)?;
+    let mut spec = parse_spec(&words)?;
+    if spec.config.tick_latency.is_some() {
+        return Err("walk replays bars, not --ticks".into());
+    }
+    let entry = strategy(&spec.strategy)?;
+    let combinations = combinations(&axes);
+    let mut notes = Vec::new();
+    let traded = spec.symbols.len();
+    let (found, fx) = priced(catalog, &mut spec, &mut notes)?;
+    let maps = series_of(catalog, &found, spec.interval)?;
+    let step = spec.interval.nanos();
+    let traded_bars = || maps.iter().take(traded).map(|map| map.bars());
+    let first = traded_bars()
+        .filter_map(|bars| Some(bars.first()?.ts))
+        .min();
+    let last = traded_bars()
+        .filter_map(|bars| Some(bars.last()?.ts + step))
+        .max();
+    let (Some(first), Some(last)) = (first, last) else {
+        return Err("no bars to walk".into());
+    };
+    let start = spec.from.unwrap_or(first).max(first);
+    let end = spec.to.unwrap_or(last).min(last);
+    let spans = spans(start, end, train, test);
+    if spans.is_empty() {
+        return Err(format!(
+            "--train is longer than the bars, {} to {}",
+            fmt_date(start),
+            fmt_date(end)
+        ));
+    }
+    let runs = spans.len() * (combinations.len() + 1);
+    if runs > MOST_COMBINATIONS {
+        return Err(format!("{runs} runs: at most {MOST_COMBINATIONS}"));
+    }
+    let instruments = numbered(found);
+    // The run's bars up to `to`, all of them before its span to warm it up.
+    let until = |to: Ts| Setup {
+        traded: (0..traded as u32).map(InstrumentId).collect(),
+        instruments: instruments.clone(),
+        series: maps
+            .iter()
+            .map(|map| between(map.bars(), Ts::MIN, to))
+            .collect(),
+        interval: spec.interval,
+        fx: fx.clone(),
+        config: spec.config.clone(),
+    };
+    let started = Instant::now();
+    let folds: Vec<Fold> = (spans.par_iter())
+        .map(|&(train_from, test_from, test_to)| {
+            let training = until(test_from);
+            let run =
+                |params: &[(String, f64)]| entry.replay(&training, params, train_from, Vec::new());
+            let (mut rows, _) = ranked(&combinations, &by, run)?;
+            let (params, trained) = rows.swap_remove(0);
+            let tested = entry.replay(&until(test_to), &params, test_from, Vec::new())?;
+            Ok(Fold {
+                train_from,
+                test_from,
+                test_to,
+                params,
+                trained,
+                tested,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let elapsed = started.elapsed();
+
+    let when = |ts: Ts| match step >= DAY {
+        true => fmt_date(ts),
+        false => fmt_ts(ts),
+    };
+    let mut out = String::new();
+    for note in &notes {
+        out += &format!("{note}\n");
+    }
+    let names: Vec<&str> = axes.iter().map(|(name, _)| name.as_str()).collect();
+    let (trained, tested) = (format!("train {by}"), format!("test {by}"));
+    let headings = ["train from", "test from", "test to"].into_iter();
+    for name in headings.chain(names.iter().copied()) {
+        out += &format!("{name:>17}");
+    }
+    for name in [
+        trained.as_str(),
+        tested.as_str(),
+        "test return",
+        "test trades",
+    ] {
+        out += &format!("{name:>14}");
+    }
+    out += "\n";
+    for fold in &folds {
+        let tested = &fold.tested.metrics;
+        for ts in [fold.train_from, fold.test_from, fold.test_to] {
+            out += &format!("{:>17}", when(ts));
+        }
+        for (_, value) in &fold.params {
+            out += &format!("{value:>17}");
+        }
+        for (metrics, name) in [
+            (&fold.trained, by.as_str()),
+            (tested, by.as_str()),
+            (tested, "total_return"),
+            (tested, "trades"),
+        ] {
+            out += &format!("{:>14}", stats::format(name, metric(metrics, name)));
+        }
+        out += "\n";
+    }
+    let curve = joined(folds.iter().map(|fold| fold.tested.equity.as_slice()));
+    let joined = stats::metrics(
+        &curve,
+        &stats::Activity {
+            trades: &[],
+            fees: 0.0,
+            traded: 0.0,
+            exposure: 0.0,
+        },
+    );
+    let trades: f64 = (folds.iter())
+        .map(|fold| metric(&fold.tested.metrics, "trades"))
+        .sum();
+    let said: Vec<String> = ["total_return", "cagr", "sharpe", "max_drawdown"]
+        .into_iter()
+        .map(|name| format!("{name} {}", stats::format(name, metric(&joined, name))))
+        .chain([format!("trades {trades}")])
+        .collect();
+    out += &format!(
+        "out of sample, {} to {}: {}\n",
+        when(spans[0].1),
+        when(end),
+        said.join(", ")
+    );
+    let mean = |pick: &dyn Fn(&Fold) -> f64| {
+        let values: Vec<f64> = folds.iter().map(pick).filter(|v| v.is_finite()).collect();
+        values.iter().sum::<f64>() / values.len() as f64
+    };
+    let in_training = mean(&|fold| metric(&fold.trained, &by));
+    let in_tests = mean(&|fold| metric(&fold.tested.metrics, &by));
+    out += &format!(
+        "{by} {} on average in the training spans, {} in the test spans\n",
+        stats::format(&by, in_training),
+        stats::format(&by, in_tests)
+    );
+    out += &format!(
+        "{runs} runs in {:.2} s on {} thread(s)\n",
+        elapsed.as_secs_f64(),
+        rayon::current_num_threads()
+    );
+    Ok(out)
+}
+
+/// `words` without walk's own: `--train` and `--test`, which it needs.
+fn walk_words(words: &[String]) -> Result<(Vec<String>, Span, Span), String> {
+    let (mut rest, mut train, mut test) = (Vec::new(), None, None);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+        match word.as_str() {
+            "--train" => train = Some(span(value()?)?),
+            "--test" => test = Some(span(value()?)?),
+            "--top" => return Err("walk lists every span: no --top".into()),
+            _ => rest.push(word.clone()),
+        }
+    }
+    let train = train.ok_or("how long to train on? --train 2y")?;
+    let test = test.ok_or("how long to test on? --test 6m")?;
+    Ok((rest, train, test))
+}
+
+/// A span of time, in calendar months and days.
+type Span = (i64, i64);
+
+/// A span: `30d`, `4w`, `6m` or `2y`.
+fn span(text: &str) -> Result<Span, String> {
+    let (months, days) = match text.chars().last() {
+        Some('d') => (0, 1),
+        Some('w') => (0, 7),
+        Some('m') => (1, 0),
+        Some('y') => (12, 0),
+        _ => return Err(format!("{text}? a span is in d, w, m or y: 6m")),
+    };
+    match text[..text.len() - 1].parse::<u32>() {
+        Ok(n) if n > 0 => Ok((months * n as i64, days * n as i64)),
+        _ => Err(format!(
+            "{text}? a span is a whole number of d, w, m or y: 6m"
+        )),
+    }
+}
+
+/// `ts` the span `(months, days)` later, the day of the month cut to the month's last.
+fn later(ts: Ts, (months, days): Span) -> Ts {
+    let (date, time) = (ts.div_euclid(DAY), ts.rem_euclid(DAY));
+    let (year, month, day) = civil_from_days(date);
+    let months = year * 12 + month as i64 - 1 + months;
+    let (year, month) = (months.div_euclid(12), months.rem_euclid(12) as u32 + 1);
+    let next = days_from_civil(year + i64::from(month == 12), month % 12 + 1, 1);
+    let day = day.min((next - days_from_civil(year, month, 1)) as u32);
+    (days_from_civil(year, month, day) + days) * DAY + time
+}
+
+/// Each step's training span's start, its test span's, and the test span's end, from `start`
+/// until `end`, a `test` later each time; the last test span is cut short at `end`. Each is
+/// counted from `start`, so the test spans meet even when a month's end cuts a day short.
+fn spans(start: Ts, end: Ts, train: Span, test: Span) -> Vec<(Ts, Ts, Ts)> {
+    let at = |trains: i64, tests: i64| {
+        let months = train.0 * trains + test.0 * tests;
+        later(start, (months, train.1 * trains + test.1 * tests))
+    };
+    (0..)
+        .map(|k| (at(0, k), at(1, k), at(1, k + 1).min(end)))
+        .take_while(|&(_, test_from, _)| test_from < end)
+        .collect()
+}
+
+/// Equity curves joined into one: each starts where the last ended.
+fn joined<'c>(curves: impl IntoIterator<Item = &'c [(Ts, f64)]>) -> Vec<(Ts, f64)> {
+    let mut curve: Vec<(Ts, f64)> = Vec::new();
+    for equity in curves {
+        let Some(&(_, first)) = equity.first().filter(|(_, first)| *first > 0.0) else {
+            continue;
+        };
+        // Its first point is where it starts from: the last one's end, once scaled.
+        let (scale, skip) = curve
+            .last()
+            .map_or((1.0, 0), |&(_, last)| (last / first, 1));
+        curve.extend(
+            equity[skip..]
+                .iter()
+                .map(|&(ts, value)| (ts, value * scale)),
+        );
+    }
+    curve
 }
 
 /// A run's parameters and metrics.
@@ -1411,6 +1673,134 @@ mod tests {
             &words("sma_cross --symbols TEST fast=5 --by luck"),
         );
         assert!(err.unwrap_err().starts_with("--by luck?"));
+
+        // A walk picks on bars before each test span only: changing later bars doesn't
+        // change earlier steps.
+        let later_id = catalog
+            .put_instrument(&Instrument {
+                symbol: "LATER".into(),
+                ..instrument.clone()
+            })
+            .unwrap();
+        let changed: Vec<Bar> = (bars.iter().enumerate())
+            .map(|(day, bar)| {
+                // From August 1st, after the second test span.
+                let p = Price::from_f64(bar.close.to_f64() * 2.0 - 90.0);
+                match day < 212 {
+                    true => *bar,
+                    false => Bar {
+                        open: p,
+                        high: p,
+                        low: p,
+                        close: p,
+                        ..*bar
+                    },
+                }
+            })
+            .collect();
+        catalog
+            .save_bars(later_id, Interval::D1, &changed, "test", true)
+            .unwrap();
+        let walk_of = |symbol: &str| {
+            let spec =
+                format!("sma_cross --symbols {symbol} fast=3,5,10 slow=20,40 --train 3m --test 2m");
+            walk(&catalog, &words(&spec)).unwrap()
+        };
+        let (walked, changed) = (walk_of("TEST"), walk_of("LATER"));
+        let (lines, changed): (Vec<&str>, Vec<&str>) =
+            (walked.lines().collect(), changed.lines().collect());
+        assert_eq!(lines.len(), 1 + 6 + 3, "{walked}");
+        assert!(lines[1].starts_with("       1970-01-01       1970-04-01       1970-06-01"));
+        assert!(
+            lines[6].contains("1971-02-05"),
+            "the last test span ends with the bars"
+        );
+        assert!(lines[9].starts_with("42 runs in "), "{walked}");
+        assert_eq!(lines[..3], changed[..3], "{walked}{}", changed.join("\n"));
+        assert_ne!(lines[3..7], changed[3..7]);
+        // The first step trains from the first bar, without warming up: as a sweep until its
+        // test span would, with the same best.
+        let swept = sweep(
+            &catalog,
+            &words("sma_cross --symbols TEST --to 1970-04-01 fast=3,5,10 slow=20,40"),
+        )
+        .unwrap();
+        let best: Vec<&str> = swept.lines().nth(1).unwrap().split_whitespace().collect();
+        let first: Vec<&str> = lines[1].split_whitespace().collect();
+        assert_eq!(first[3..6], best[..3], "{walked}{swept}");
+        // The third step trains until August 1st: the same pick, and how it did there.
+        let picked = |line: &str| {
+            line.split_whitespace()
+                .take(6)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(picked(lines[3]), picked(changed[3]), "{walked}");
+
+        // Buy and hold needs no warm-up, so each step's spans give what backtest does.
+        let walked = walk(
+            &catalog,
+            &words(
+                "buy_hold --symbols TEST --from 1960-01-01 --to 1999-01-01 --train 3m --test 2m \
+                 --by total_return",
+            ),
+        )
+        .unwrap();
+        let rows: Vec<Vec<&str>> = (walked.lines().skip(1).take(6))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!((rows[0][0], rows[5][2]), ("1970-01-01", "1971-02-05"));
+        let backtested = |from: &str, to: &str| {
+            let spec = format!("buy_hold --symbols TEST --from {from} --to {to}");
+            let ran = backtest(&catalog, &words(&spec)).unwrap();
+            let (_, made) = ran.report.metrics[0];
+            stats::format("total_return", made)
+        };
+        for row in &rows {
+            assert_eq!(row[3], backtested(row[0], row[1]), "{walked}");
+            assert_eq!(row[4], backtested(row[1], row[2]), "{walked}");
+        }
+    }
+
+    #[test]
+    fn walks_step_by_calendar_spans() {
+        let date = |text| parse_date(text).unwrap();
+        assert_eq!(span("6m"), Ok((6, 0)));
+        assert_eq!(span("2y"), Ok((24, 0)));
+        assert_eq!(span("3w"), Ok((0, 21)));
+        assert_eq!(span("10d"), Ok((0, 10)));
+        for bad in ["0m", "2x", "m", "", "-1y", "1.5y"] {
+            assert!(span(bad).is_err(), "{bad}");
+        }
+        assert_eq!(later(date("2024-01-31"), (1, 0)), date("2024-02-29"));
+        assert_eq!(later(date("2024-01-31"), (13, 0)), date("2025-02-28"));
+        assert_eq!(later(date("2024-12-15"), (1, 0)), date("2025-01-15"));
+        assert_eq!(later(date("2024-03-01"), (0, -1)), date("2024-02-29"));
+        assert_eq!(
+            later(date("2024-03-01") + 7, (24, 1)),
+            date("2026-03-02") + 7
+        );
+        let spans = spans(date("2020-01-31"), date("2021-06-15"), (12, 0), (3, 0));
+        let dates: Vec<_> = (spans.iter())
+            .map(|&(a, b, c)| [a, b, c].map(fmt_date).join(" "))
+            .collect();
+        assert_eq!(
+            dates,
+            [
+                "2020-01-31 2021-01-31 2021-04-30",
+                "2020-04-30 2021-04-30 2021-06-15",
+            ]
+        );
+        assert!(super::spans(0, DAY, (1, 0), (1, 0)).is_empty());
+        let exact = super::spans(date("2020-01-31"), date("2021-04-30"), (12, 0), (3, 0));
+        assert_eq!(exact.len(), 1, "no step from the end");
+        let (rest, train, test) = walk_words(&words("x --train 2y a=1 --test 3w")).unwrap();
+        assert_eq!((rest, train, test), (words("x a=1"), (24, 0), (0, 21)));
+        assert!(walk_words(&words("x --train 2y")).is_err());
+        assert!(walk_words(&words("x --test 2y")).is_err());
+        assert!(walk_words(&words("x --train 2y --test 1y --top 3")).is_err());
+        let curves: [&[(Ts, f64)]; 3] = [&[(1, 100.0), (2, 110.0)], &[], &[(3, 55.0), (4, 44.0)]];
+        assert_eq!(joined(curves), [(1, 100.0), (2, 110.0), (4, 88.0)]);
     }
 
     #[test]
