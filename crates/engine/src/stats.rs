@@ -55,15 +55,24 @@ pub fn metrics(equity: &[(Ts, f64)], activity: &Activity) -> Vec<(&'static str, 
     };
 
     let (mut peak, mut peak_at, mut max_dd, mut longest) = (first, start, 0.0_f64, 0);
+    // Whether the curve has been below `peak` since it was set: two highs in a row are no drawdown.
+    let mut below = false;
     for &(ts, value) in equity {
         if value >= peak {
-            longest = longest.max(ts - peak_at);
-            (peak, peak_at) = (value, ts);
-        } else if peak > 0.0 {
-            max_dd = max_dd.max(1.0 - value / peak);
+            if below {
+                longest = longest.max(ts - peak_at);
+            }
+            (peak, peak_at, below) = (value, ts, false);
+        } else {
+            below = true;
+            if peak > 0.0 {
+                max_dd = max_dd.max(1.0 - value / peak);
+            }
         }
     }
-    longest = longest.max(end - peak_at); // A drawdown still running.
+    if below {
+        longest = longest.max(end - peak_at); // A drawdown still running.
+    }
 
     let cagr = if years > 0.0 && first > 0.0 && last > 0.0 {
         (last / first).powf(1.0 / years) - 1.0
