@@ -450,59 +450,22 @@ pub fn sweep(catalog: &Catalog, words: &[String]) -> Result<String, String> {
     let mut notes = Vec::new();
     let traded = spec.symbols.len();
     let (found, fx) = priced(catalog, &mut spec, &mut notes)?;
-    let maps: Vec<Series> = (found.iter())
-        .map(|(id, _)| catalog.open_series(*id, spec.interval).map_err(text))
-        .collect::<Result<_, _>>()?;
+    let maps = series_of(catalog, &found, spec.interval)?;
     let (from, to) = (spec.from.unwrap_or(Ts::MIN), spec.to.unwrap_or(Ts::MAX));
-    let series = (maps.iter())
-        .map(|map| {
-            let bars = map.bars();
-            let start = bars.partition_point(|bar| bar.ts < from);
-            &bars[start..bars.partition_point(|bar| bar.ts < to).max(start)]
-        })
-        .collect();
     let setup = Setup {
         traded: (0..traded as u32).map(InstrumentId).collect(),
         instruments: numbered(found),
-        series,
+        series: maps
+            .iter()
+            .map(|map| between(map.bars(), from, to))
+            .collect(),
         interval: spec.interval,
         fx,
         config: spec.config,
     };
     let started = Instant::now();
-    // Each run keeps its metrics only: thousands of equity curves would fill the memory.
-    let ran: Vec<_> = (combinations.into_par_iter())
-        .map(|params| {
-            let metrics = entry.backtest(&setup, &params).map(|report| report.metrics);
-            (params, metrics)
-        })
-        .collect();
+    let (rows, refused) = ranked(&combinations, &by, |params| entry.backtest(&setup, params))?;
     let elapsed = started.elapsed();
-    let mut refused = None;
-    let mut rows = Vec::new();
-    for (params, metrics) in ran {
-        match metrics {
-            Ok(metrics) => rows.push((params, metrics)),
-            Err(why) => refused.get_or_insert((0, why)).0 += 1,
-        }
-    }
-    let Some((_, first)) = rows.first() else {
-        return Err(refused.map_or("nothing to run".into(), |(_, why)| why));
-    };
-    if !first.iter().any(|(name, _)| *name == by) {
-        let names: Vec<_> = first.iter().map(|(name, _)| *name).collect();
-        return Err(format!("--by {by}? it's one of {}", names.join(", ")));
-    }
-    let value = |metrics: &[(&str, f64)], name: &str| {
-        (metrics.iter())
-            .find(|(n, _)| *n == name)
-            .map_or(f64::NAN, |(_, v)| *v)
-    };
-    rank(
-        &mut rows,
-        |metrics| value(metrics, &by),
-        lower_is_better(&by),
-    );
 
     let mut out = String::new();
     for note in &notes {
@@ -522,7 +485,7 @@ pub fn sweep(catalog: &Catalog, words: &[String]) -> Result<String, String> {
             out += &format!("{value:>14}");
         }
         for name in &columns {
-            out += &format!("{:>14}", stats::format(name, value(metrics, name)));
+            out += &format!("{:>14}", stats::format(name, metric(metrics, name)));
         }
         out += "\n";
     }
@@ -546,6 +509,69 @@ pub fn sweep(catalog: &Catalog, words: &[String]) -> Result<String, String> {
         given.join(" ")
     );
     Ok(out)
+}
+
+/// A run's parameters and metrics.
+type Row = (Vec<(String, f64)>, Vec<(&'static str, f64)>);
+
+/// Runs `run` with each of `combinations` on every core, keeping their metrics only, as
+/// thousands of equity curves would fill the memory. Returns them best first by metric `by`,
+/// with how many `run` refused and the first one's reason; fails if it refused them all, or
+/// there's no metric `by`.
+#[allow(clippy::type_complexity)]
+fn ranked(
+    combinations: &[Vec<(String, f64)>],
+    by: &str,
+    run: impl Fn(&[(String, f64)]) -> Result<Report, String> + Sync,
+) -> Result<(Vec<Row>, Option<(usize, String)>), String> {
+    let ran: Vec<_> = (combinations.par_iter())
+        .map(|params| (params.clone(), run(params).map(|report| report.metrics)))
+        .collect();
+    let mut refused = None;
+    let mut rows = Vec::new();
+    for (params, metrics) in ran {
+        match metrics {
+            Ok(metrics) => rows.push((params, metrics)),
+            Err(why) => refused.get_or_insert((0, why)).0 += 1,
+        }
+    }
+    let Some((_, first)) = rows.first() else {
+        return Err(refused.map_or("nothing to run".into(), |(_, why)| why));
+    };
+    if !first.iter().any(|(name, _)| *name == by) {
+        let names: Vec<_> = first.iter().map(|(name, _)| *name).collect();
+        return Err(format!("--by {by}? it's one of {}", names.join(", ")));
+    }
+    rank(
+        &mut rows,
+        |metrics| metric(metrics, by),
+        lower_is_better(by),
+    );
+    Ok((rows, refused))
+}
+
+/// Metric `name` of `metrics`, or NaN.
+fn metric(metrics: &[(&str, f64)], name: &str) -> f64 {
+    (metrics.iter())
+        .find(|(n, _)| *n == name)
+        .map_or(f64::NAN, |(_, value)| *value)
+}
+
+/// The catalog's `interval` series of `found`.
+fn series_of(
+    catalog: &Catalog,
+    found: &[(i64, Instrument)],
+    interval: Interval,
+) -> Result<Vec<Series>, String> {
+    (found.iter())
+        .map(|(id, _)| catalog.open_series(*id, interval).map_err(text))
+        .collect()
+}
+
+/// `bars` that opened in `from..to`.
+fn between(bars: &[Bar], from: Ts, to: Ts) -> &[Bar] {
+    let start = bars.partition_point(|bar| bar.ts < from);
+    &bars[start..bars.partition_point(|bar| bar.ts < to).max(start)]
 }
 
 /// `words` without the sweep's own: the parameters' values to sweep, `--by` and `--top`.
