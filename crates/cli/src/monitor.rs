@@ -16,6 +16,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use quantika_core::num::SCALE;
 use quantika_core::time::{fmt_date, fmt_ts, now};
 use quantika_core::{Bar, Interval, Price, Ts};
+use quantika_data::oanda::Env;
 use quantika_data::yahoo::format_price;
 use quantika_data::{Catalog, FillRow, RunInfo};
 use quantika_engine::stats;
@@ -29,6 +30,7 @@ use serde_json::{Value, json};
 use crate::app::Event;
 use crate::commands;
 use crate::live::{Run, Update};
+use crate::oanda::{self, Act, View};
 use crate::theme::{FALL, MUTED, RISE};
 use crate::ui::{self, TabHits, tab_line};
 
@@ -62,6 +64,8 @@ pub enum Tab {
     },
     Run(i64),
     Live,
+    /// An OANDA account's positions, trades and orders.
+    Oanda(Env),
 }
 
 impl Tab {
@@ -72,6 +76,7 @@ impl Tab {
             } => format!("{} {symbol} {}", index + 1, TIMEFRAMES[*timeframe].0),
             Tab::Run(id) => format!("{} run #{id}", index + 1),
             Tab::Live => format!("{} live", index + 1),
+            Tab::Oanda(env) => format!("{} oanda {}", index + 1, env.name()),
         }
     }
 }
@@ -89,6 +94,8 @@ pub enum Cmd {
     /// Start the live run, or attach to the one going.
     StartLive,
     StopLive,
+    /// Close or cancel something on an OANDA account, once asked.
+    OandaAct(Env, Act),
 }
 
 /// Bars for one symbol and interval, with how many decimals its prices have, and when they were
@@ -121,6 +128,8 @@ pub struct Monitor {
     live_conn: Option<UnixStream>,
     /// The next live run, as `quantika-cli live` takes it.
     pub live_spec: String,
+    /// The OANDA account tabs', practice's and live's.
+    oanda: [View; 2],
 }
 
 impl Monitor {
@@ -128,7 +137,7 @@ impl Monitor {
     pub fn open_chart(&mut self, symbol: &str, timeframe: Option<usize>) {
         let found = self.tabs.iter().position(|tab| match tab {
             Tab::Chart { symbol: s, .. } => s == symbol,
-            Tab::Run(_) | Tab::Live => false,
+            Tab::Run(_) | Tab::Live | Tab::Oanda(_) => false,
         });
         let at = found.unwrap_or_else(|| {
             self.tabs.push(Tab::Chart {
@@ -150,6 +159,20 @@ impl Monitor {
 
     pub fn open_live(&mut self) {
         self.open(Tab::Live);
+    }
+
+    pub fn open_oanda(&mut self, env: Env) {
+        self.open(Tab::Oanda(env));
+    }
+
+    /// Reads `env`'s account again as soon as its tab shows.
+    pub fn refresh_oanda(&mut self, env: Env) {
+        self.oanda[env as usize].on_key(KeyCode::Char('r'));
+    }
+
+    /// Takes `env`'s account as it was read.
+    pub fn on_oanda(&mut self, env: Env, read: Result<Value, String>) {
+        self.oanda[env as usize].set(read);
     }
 
     /// Shows `tab`, opening it if it isn't open.
@@ -248,6 +271,7 @@ impl Monitor {
                 }),
                 Tab::Run(id) => json!({"run": id}),
                 Tab::Live => json!({"live": true}),
+                Tab::Oanda(env) => json!({"oanda": env.name()}),
             })
             .collect()
     }
@@ -261,6 +285,9 @@ impl Monitor {
                 }
                 if tab["live"] == true {
                     return Some(Tab::Live);
+                }
+                if let Some(env) = tab["oanda"].as_str() {
+                    return Env::parse(env).map(Tab::Oanda);
                 }
                 let timeframe = (TIMEFRAMES.iter())
                     .position(|(name, ..)| tab["timeframe"] == *name)
@@ -281,13 +308,20 @@ impl Monitor {
             Tab::Chart {
                 symbol, timeframe, ..
             } => Some((symbol.clone(), TIMEFRAMES[*timeframe].1)),
-            Tab::Run(_) | Tab::Live => None,
+            Tab::Run(_) | Tab::Live | Tab::Oanda(_) => None,
         }
     }
 
     /// Fetches the active chart's bars when it has none or they're a bar old, unless they're
     /// on their way or just failed. Shows the catalog's meanwhile.
     pub fn tend(&mut self, catalog: &Catalog, tx: &SyncSender<Event>) -> bool {
+        if let Some(&Tab::Oanda(env)) = self.tabs.get(self.active)
+            && self.oanda[env as usize].due()
+        {
+            let tx = tx.clone();
+            thread::spawn(move || drop(tx.send(Event::Oanda(env, oanda::fetch(env)))));
+            return true;
+        }
         let Some(key) = self.wanted() else {
             return false;
         };
@@ -342,7 +376,7 @@ impl Monitor {
     }
 
     /// Shift+←/→ switch tabs. ←/→, `c` and `r` work the chart; `e` and `x` the run; `e`, Enter
-    /// and `s` the live run.
+    /// and `s` the live run; ↑/↓, `x` and `r` an OANDA account.
     pub fn on_key(&mut self, key: KeyEvent) -> Cmd {
         match (key.modifiers, key.code) {
             (KeyModifiers::SHIFT, KeyCode::Left) => self.cycle(-1),
@@ -379,6 +413,11 @@ impl Monitor {
                     KeyCode::Char('s') => return Cmd::StopLive,
                     _ => {}
                 },
+                Some(&mut Tab::Oanda(env)) => {
+                    if let Some(act) = self.oanda[env as usize].on_key(code) {
+                        return Cmd::OandaAct(env, act);
+                    }
+                }
                 None => {}
             },
         }
@@ -432,6 +471,7 @@ impl Monitor {
             } => self.draw_chart(frame, body, &symbol, timeframe, candles),
             Tab::Run(id) => self.draw_run(frame, body, catalog, runs, id),
             Tab::Live => self.draw_live(frame, body),
+            Tab::Oanda(env) => self.oanda[env as usize].draw(frame, body, env),
         }
     }
 
@@ -662,10 +702,11 @@ impl Monitor {
                 "No live run yet. e writes one and enter starts it, as a process of its own that \
                  goes on when Quantika quits. --paper fills orders on the simulator; otherwise \
                  Binance's testnet takes them, with QUANTIKA_BINANCE_KEY and \
-                 QUANTIKA_BINANCE_SECRET_FILE, or Hyperliquid's for hyperliquid: symbols, with \
-                 QUANTIKA_HYPERLIQUID_SECRET_FILE, or an Alpaca paper account for alpaca: ones, \
-                 with QUANTIKA_ALPACA_KEY and QUANTIKA_ALPACA_SECRET_FILE, and --mainnet trades \
-                 real money, within the --budget and --max-drawdown it needs.",
+                 QUANTIKA_BINANCE_SECRET_FILE, Hyperliquid's for hyperliquid: symbols, with \
+                 QUANTIKA_HYPERLIQUID_SECRET_FILE, an Alpaca paper account for alpaca: ones, with \
+                 QUANTIKA_ALPACA_KEY and QUANTIKA_ALPACA_SECRET_FILE, or an OANDA practice account \
+                 for oanda: ones, with QUANTIKA_OANDA_PRACTICE_TOKEN, and --mainnet trades real \
+                 money, within the --budget and --max-drawdown it needs.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));
@@ -931,10 +972,14 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         monitor.on_key(key(KeyCode::Char('c')));
         monitor.on_key(key(KeyCode::Right));
+        monitor.open_oanda(Env::Live);
+        monitor.open_oanda(Env::Live);
+        monitor.show(0);
 
         let mut again = Monitor::default();
         again.restore(&monitor.saved(), monitor.active);
         assert_eq!(again.tabs, monitor.tabs);
+        assert_eq!(again.tabs[3], Tab::Oanda(Env::Live), "opened once");
         assert_eq!(
             again.tabs[0],
             Tab::Chart {
@@ -944,7 +989,7 @@ mod tests {
             }
         );
         again.forget_run(4);
-        assert_eq!(again.tabs.len(), 2);
+        assert_eq!(again.tabs.len(), 3);
     }
 
     #[test]
