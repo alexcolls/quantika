@@ -109,6 +109,8 @@ pub struct Report {
     /// Equity in the base currency after each moment's events.
     pub equity: Vec<(Ts, f64)>,
     pub fills: Vec<Fill>,
+    /// Each closed trade's PnL, before fees, as a share of the equity just before it closed.
+    pub trade_returns: Vec<f64>,
     pub events: u64,
     /// Why the run stopped trading, if its limits stopped it.
     pub halted: Option<Halt>,
@@ -653,6 +655,7 @@ impl<'a, S: Strategy> Engine<'a, S> {
             metrics,
             equity: self.equity,
             fills: self.fills,
+            trade_returns: self.ctx.portfolio.trade_returns,
             events: self.events,
             halted: self.ctx.halted,
         }

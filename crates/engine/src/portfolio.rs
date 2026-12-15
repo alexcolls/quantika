@@ -40,6 +40,10 @@ pub struct Portfolio {
     pub traded: f64,
     /// Each closing fill's realized PnL, in the base currency, before fees.
     pub trades: Vec<f64>,
+    /// The same, each as a share of the equity when its position opened.
+    pub trade_returns: Vec<f64>,
+    /// Each instrument's equity when its position opened.
+    opened: Vec<f64>,
 }
 
 impl Portfolio {
@@ -91,6 +95,8 @@ impl Portfolio {
             fees: 0.0,
             traded: 0.0,
             trades: Vec::new(),
+            trade_returns: Vec::new(),
+            opened: vec![0.0; instruments.len()],
         })
     }
 
@@ -148,6 +154,9 @@ impl Portfolio {
         let i = id.index();
         let old = self.positions[i];
         self.value[self.currency_of[i]] += raw(self.last[i], qty - old.qty, self.multiplier[i]);
+        if old.qty.0.signum() != qty.0.signum() {
+            self.opened[i] = self.equity(); // ponytail: as held now; the venue doesn't say.
+        }
         let avg = match avg {
             _ if qty.is_zero() => Price::ZERO,
             Some(avg) => avg,
@@ -163,6 +172,7 @@ impl Portfolio {
     }
 
     pub fn apply(&mut self, fill: &Fill) {
+        let before = self.equity();
         let i = fill.inst.index();
         let (currency, multiplier) = (self.currency_of[i], self.multiplier[i]);
         let rate = self.rate[currency];
@@ -177,6 +187,9 @@ impl Portfolio {
         let position = &mut self.positions[i];
         let old = position.qty;
         let new = old + qty;
+        if old.0 == 0 {
+            self.opened[i] = before;
+        }
         if old.0 == 0 || old.0.signum() == qty.0.signum() {
             // Opening or adding: a new average.
             let sum = position.avg.0 as i128 * old.0.abs() as i128
@@ -191,10 +204,13 @@ impl Portfolio {
             );
             position.realized += pnl;
             self.trades.push(pnl.to_f64() * rate);
+            self.trade_returns
+                .push(pnl.to_f64() * rate / self.opened[i]);
             if new.is_zero() {
                 position.avg = Price::ZERO;
             } else if new.0.signum() != old.0.signum() {
                 position.avg = fill.price; // Flipped: the rest opened at this price.
+                self.opened[i] = before;
             }
         }
         position.qty = new;
@@ -250,6 +266,11 @@ mod tests {
         p.apply(&fill(0, Side::Sell, 110.0, 4.0, 1.0));
         p.apply(&fill(0, Side::Sell, 120.0, 6.0, 1.0));
         assert_eq!(p.trades, [40.0, 120.0]);
+        assert_eq!(
+            p.trade_returns,
+            [0.004, 0.012],
+            "of the 10,000 it opened at"
+        );
         assert_eq!(p.position(a).qty, Qty::ZERO);
         assert_eq!(p.position(a).realized.to_f64(), 160.0);
         assert_eq!(p.cash("USD").to_f64(), 10_157.0, "160 made, 3 in fees");
@@ -276,6 +297,29 @@ mod tests {
         );
         p.mark(es, Price::from_f64(99.0));
         assert_eq!(p.equity(), 10_250.0);
+        p.apply(&fill(0, Side::Sell, 99.0, 1.0, 0.0));
+        assert_eq!(
+            p.trade_returns,
+            [0.02, 50.0 / 10_200.0],
+            "the long opened at the flip, with 10,200"
+        );
+    }
+
+    #[test]
+    fn held_positions_trade_from_the_equity_they_came_with() {
+        let mut p = usd(&[instrument("A", "USD", 1)]);
+        let a = InstrumentId(0);
+        p.mark(a, Price::from_f64(110.0));
+        // As a venue's account comes: its cash, then its positions.
+        p.set_cash(Money::from_f64(550.0));
+        p.hold(a, Qty::from_f64(5.0), Some(Price::from_f64(90.0)));
+        p.hold(a, Qty::from_f64(6.0), Some(Price::from_f64(90.0)));
+        p.apply(&fill(0, Side::Sell, 110.0, 6.0, 0.0));
+        assert_eq!(
+            p.trade_returns,
+            [120.0 / 1_100.0],
+            "adding keeps when it opened"
+        );
     }
 
     #[test]
