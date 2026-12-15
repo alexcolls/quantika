@@ -4,6 +4,16 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.14.0](https://github.com/nexow-ai/quantika/compare/v0.13.0...v0.14.0) (2026-12-15)
+
+### Features
+
+* **cli:** sweep a strategy's parameters on every core ([2b82dbd](https://github.com/nexow-ai/quantika/commit/2b82dbd7d571f5765e33644183a21401c15a4ffd))
+
+### Code Refactoring
+
+* **cli:** share a backtest's symbol and rate lookup ([57c847b](https://github.com/nexow-ai/quantika/commit/57c847ba1fe84c35d7d812769c2169144269e7e1))
+
 ## [0.13.0](https://github.com/nexow-ai/quantika/compare/v0.12.0...v0.13.0) (2026-12-15)
 
 ### Features
