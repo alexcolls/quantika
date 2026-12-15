@@ -1873,6 +1873,17 @@ name = "quantika"
 version = "0.16.0"
 
 [[package]]
+name = "quantika-agents"
+version = "0.16.0"
+dependencies = [
+ "quantika-core",
+ "quantika-data",
+ "quantika-engine",
+ "serde_json",
+ "sha3",
+]
+
+[[package]]
 name = "quantika-cli"
 version = "0.16.0"
 dependencies = [

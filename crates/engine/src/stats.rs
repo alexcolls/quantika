@@ -125,7 +125,8 @@ pub fn format(name: &str, value: f64) -> String {
         return "—".to_owned();
     }
     match name {
-        "total_return" | "cagr" | "volatility" | "max_drawdown" | "win_rate" | "exposure" => {
+        "total_return" | "cagr" | "volatility" | "max_drawdown" | "win_rate" | "exposure"
+        | "known_to_model" => {
             format!("{:.2}%", value * 100.0)
         }
         "max_drawdown_days" => format!("{value:.0} d"),

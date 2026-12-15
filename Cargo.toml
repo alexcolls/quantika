@@ -9,6 +9,7 @@ rust-version = "1.90"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+quantika-agents = { path = "crates/agents" }
 quantika-core = { path = "crates/core" }
 quantika-data = { path = "crates/data" }
 quantika-engine = { path = "crates/engine" }
