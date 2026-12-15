@@ -4,6 +4,7 @@ pub mod alpaca;
 pub mod binance;
 pub mod catalog;
 pub mod hyperliquid;
+pub mod ibkr;
 pub mod oanda;
 pub mod store;
 pub mod ticks;
