@@ -126,8 +126,8 @@ quantika                                                     # the same, in a wi
   equity and drawdown, and the live run's account, positions and log.
 
 The footer is the app's menu: Project, Keys, Runs (new backtest, live run, every past run),
-Claude (the model and effort new tabs start with), Skills, Layout and Theme. `F1` lists every
-command and its keys. `quantika` is the same app in a WezTerm window of its own, a project per tab.
+Claude (the model and effort new tabs start with), Skills, Layout and Theme, then the project's
+git branch and changes. `F1` lists every command and its keys. `quantika` is the same app in a WezTerm window of its own, a project per tab.
 
 ## Venues and data
 

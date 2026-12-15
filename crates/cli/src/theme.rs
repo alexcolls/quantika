@@ -57,6 +57,8 @@ pub const MUTED: Color = Color::Rgb(0x8A, 0x90, 0xA2);
 /// A price that went up, or down.
 pub const RISE: Color = Color::Green;
 pub const FALL: Color = Color::LightRed;
+/// The branch.
+pub const BRANCH: Color = Color::LightMagenta;
 /// Work in progress and messages.
 pub const NOTE: Color = Color::Yellow;
 

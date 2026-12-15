@@ -35,6 +35,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::claude;
 use crate::commands;
 use crate::explorer::{self, Explorer};
+use crate::git;
 use crate::keymap::{self, Action, Command, Place, Popover};
 use crate::live::{self, Run, Update};
 use crate::modal::{Modal, Then, draw_modal, draw_shell, rank};
@@ -88,6 +89,10 @@ const MESSAGE_SECONDS: u32 = 5;
 const QUOTES_STALE: Duration = Duration::from_secs(3 * 60);
 /// How often the watchlist's quotes refresh.
 const QUOTES_EVERY: Duration = Duration::from_secs(60);
+/// Seconds between checks of the project's git status, for the footer.
+const GIT_CHECK_EVERY: u32 = 2;
+/// The longest branch name the footer shows whole.
+const BRANCH_CHARS: usize = 24;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -115,6 +120,8 @@ pub enum Event {
     SkillsUsed(String, HashSet<String>),
     /// Attached to a live run: the run so far, and the stream to send it `stop` on.
     Attached(Run, UnixStream),
+    /// The project's git status, or `None` outside a repository.
+    Git(Option<git::Status>),
     /// What the live run attached to says.
     Live(Update),
 }
@@ -403,6 +410,9 @@ pub struct App {
     busy: Option<String>,
     /// The next backtest, as the command line takes it.
     spec: String,
+    /// The project's git status, `None` outside a repository, and whether a check is running.
+    git: Option<git::Status>,
+    git_running: bool,
 }
 
 impl App {
@@ -459,6 +469,8 @@ impl App {
             edge_sent: None,
             window_asks: 0,
             busy: None,
+            git: None,
+            git_running: false,
             spec: String::new(),
         };
         app.monitor.live_spec = monitor::LIVE_SPEC.into();
@@ -1132,6 +1144,9 @@ impl App {
             Event::Input(_) => {}
             Event::Tick => {
                 self.save_session();
+                if self.ticks.is_multiple_of(GIT_CHECK_EVERY) {
+                    self.check_git();
+                }
                 self.ticks = self.ticks.wrapping_add(1);
                 if std::mem::take(&mut self.resized) {
                     self.save_widths();
@@ -1196,6 +1211,11 @@ impl App {
                     _ => self.terms.on_exit(id),
                 }
                 self.needs_draw = true;
+            }
+            Event::Git(status) => {
+                self.git_running = false;
+                self.needs_draw |= status != self.git;
+                self.git = status;
             }
             Event::SkillsUsed(session, used) => {
                 let active = self.terms.programs().into_iter().find(|tab| tab.active);
@@ -2399,6 +2419,17 @@ impl App {
         frame.render_widget(Paragraph::new(Line::from(line)), info_area);
     }
 
+    /// Checks the project's git status on a worker thread, one check at a time.
+    fn check_git(&mut self) {
+        if std::mem::replace(&mut self.git_running, true) {
+            return;
+        }
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::Git(git::status(&root)));
+        });
+    }
+
     fn project_name(&self) -> String {
         (self.root.file_name()).map_or_else(
             || self.root.display().to_string(),
@@ -2410,6 +2441,32 @@ impl App {
     /// opens the Project's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
+        if let Some(git) = &self.git {
+            let branch = Style::new().fg(theme::BRANCH);
+            if let Some(name) = &git.branch {
+                let name = match name.chars().nth(BRANCH_CHARS) {
+                    Some(_) => name.chars().take(BRANCH_CHARS - 1).collect::<String>() + "…",
+                    None => name.clone(),
+                };
+                spans.push((Span::styled(format!(" ⎇ {name}"), branch), Popover::Project));
+            }
+            if let Some((ahead, behind)) = git.upstream
+                && (ahead, behind) != (0, 0)
+            {
+                let text = format!(" ↑{ahead} ↓{behind}");
+                spans.push((Span::styled(text, branch), Popover::Project));
+            }
+            spans.push(match git.changed {
+                0 => (
+                    Span::styled("  ✓ clean", Style::new().fg(theme::RISE)),
+                    Popover::Project,
+                ),
+                count => (
+                    Span::styled(format!("  ● {count} changed"), Style::new().fg(theme::NOTE)),
+                    Popover::Project,
+                ),
+            });
+        }
         if let Some(run) = self.monitor.live.as_ref().filter(|run| run.running) {
             let name = run.spec.split_whitespace().next().unwrap_or_default();
             let style = Style::new().fg(theme::RISE);
