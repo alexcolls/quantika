@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::ticks::Recorder;
 use crate::ws::{self, Message, Socket};
-use crate::{History, caught_up, note};
+use crate::{History, caught_up, next_poll, note};
 
 pub const VENUE: &str = "alpaca";
 const KEY_VAR: &str = "QUANTIKA_ALPACA_KEY";
@@ -313,19 +313,9 @@ fn poll_bars(
             }
             Err(err) => note(format!("alpaca feed: bars: {err}")),
         }
-        let wait = next_poll(now(), period) - now();
+        let wait = next_poll(now(), period, [SETTLE, LATE]) - now();
         thread::sleep(Duration::from_nanos(wait.max(0) as u64));
     }
-}
-
-/// When to ask for bars next, after `now`: [`SETTLE`] after the end of the `period` it's in, or
-/// [`LATE`] after, for any that came late.
-fn next_poll(now: Ts, period: Ts) -> Ts {
-    let start = now.div_euclid(period) * period;
-    [start + SETTLE, start + LATE, start + period + SETTLE]
-        .into_iter()
-        .find(|&at| at > now)
-        .unwrap_or(start + period + SETTLE)
 }
 
 async fn stream(
@@ -512,20 +502,6 @@ mod tests {
             Ok(Vec::new())
         );
         assert!(page_bars(&json!({"bars": {"SPY": [{"t": "x"}]}}), 0, minute, MINUTE).is_err());
-    }
-
-    #[test]
-    fn polls_follow_each_period_twice() {
-        let hour = parse_date("2026-12-15").unwrap() + 14 * HOUR;
-        assert_eq!(next_poll(hour, MINUTE), hour + SETTLE);
-        assert_eq!(next_poll(hour + SETTLE, MINUTE), hour + LATE);
-        assert_eq!(next_poll(hour + LATE, MINUTE), hour + MINUTE + SETTLE);
-        assert_eq!(
-            next_poll(hour + 30 * SECOND, MINUTE),
-            hour + MINUTE + SETTLE
-        );
-        assert_eq!(next_poll(hour + 5 * SECOND, HOUR), hour + LATE);
-        assert_eq!(next_poll(hour + 10 * MINUTE, HOUR), hour + HOUR + SETTLE);
     }
 
     #[test]
