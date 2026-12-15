@@ -2,7 +2,7 @@
 //! a line, a tab per backtest run, with its numbers, equity, drawdown and fills, and one for the
 //! live run, with its account, open orders, equity and log.
 //!
-//! A chart's bars come from Yahoo, Binance or Hyperliquid on a worker thread, and are fetched again once they
+//! A chart's bars come from Yahoo or a venue on a worker thread, and are fetched again once they
 //! are as old as one bar. Until they come, or when the fetch fails, the catalog's series shows.
 
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use quantika_core::num::SCALE;
 use quantika_core::time::{fmt_date, fmt_ts, now};
 use quantika_core::{Bar, Interval, Price, Ts};
+use quantika_data::oanda::Env;
 use quantika_data::yahoo::format_price;
 use quantika_data::{Catalog, FillRow, RunInfo};
 use quantika_engine::stats;
@@ -31,6 +32,7 @@ use crate::chart::{self, Mark, Plot, Series};
 use crate::commands;
 use crate::live::{Run, Update};
 use crate::media::{self, Shown};
+use crate::oanda::{self, Act};
 use crate::theme::{FALL, MUTED, RISE};
 use crate::ui::{self, TabHits, action_row, tab_line};
 
@@ -69,6 +71,8 @@ pub enum Tab {
     /// Every run, to sort and compare.
     Runs,
     Live,
+    /// An OANDA account's positions, trades and orders.
+    Oanda(Env),
 }
 
 impl Tab {
@@ -80,6 +84,7 @@ impl Tab {
             Tab::Run(id) => format!("{} run #{id}", index + 1),
             Tab::Runs => format!("{} runs", index + 1),
             Tab::Live => format!("{} live", index + 1),
+            Tab::Oanda(env) => format!("{} oanda {}", index + 1, env.name()),
         }
     }
 }
@@ -153,6 +158,8 @@ pub enum Cmd {
     StopLive,
     /// The actions that didn't fit their row.
     More,
+    /// Close or cancel something on an OANDA account, once asked.
+    OandaAct(Env, Act),
 }
 
 /// Bars for one symbol and interval, with how many decimals its prices have, and when they were
@@ -274,6 +281,8 @@ pub struct Monitor {
     curves: HashMap<i64, Vec<(Ts, f64)>>,
     order: Vec<i64>,
     rows: TabHits,
+    /// The OANDA account tabs', practice's and live's.
+    oanda: [oanda::View; 2],
 }
 
 impl Monitor {
@@ -308,6 +317,20 @@ impl Monitor {
 
     pub fn open_live(&mut self) {
         self.open(Tab::Live);
+    }
+
+    pub fn open_oanda(&mut self, env: Env) {
+        self.open(Tab::Oanda(env));
+    }
+
+    /// Reads `env`'s account again as soon as its tab shows.
+    pub fn refresh_oanda(&mut self, env: Env) {
+        self.oanda[env as usize].on_key(KeyCode::Char('r'));
+    }
+
+    /// Takes `env`'s account as it was read.
+    pub fn on_oanda(&mut self, env: Env, read: Result<Value, String>) {
+        self.oanda[env as usize].set(read);
     }
 
     /// Shows `tab`, opening it if it isn't open.
@@ -436,6 +459,7 @@ impl Monitor {
                 Tab::Run(id) => json!({"run": id}),
                 Tab::Runs => json!({"runs": true}),
                 Tab::Live => json!({"live": true}),
+                Tab::Oanda(env) => json!({"oanda": env.name()}),
             })
             .collect()
     }
@@ -452,6 +476,9 @@ impl Monitor {
                 }
                 if tab["runs"] == true {
                     return Some(Tab::Runs);
+                }
+                if let Some(env) = tab["oanda"].as_str() {
+                    return Env::parse(env).map(Tab::Oanda);
                 }
                 let timeframe = (TIMEFRAMES.iter())
                     .position(|(name, ..)| tab["timeframe"] == *name)
@@ -480,6 +507,13 @@ impl Monitor {
     /// Fetches the active chart's bars when it has none or they're a bar old, unless they're
     /// on their way or just failed. Shows the catalog's meanwhile.
     pub fn tend(&mut self, catalog: &Catalog, tx: &SyncSender<Event>) -> bool {
+        if let Some(&Tab::Oanda(env)) = self.tabs.get(self.active)
+            && self.oanda[env as usize].due()
+        {
+            let tx = tx.clone();
+            thread::spawn(move || drop(tx.send(Event::Oanda(env, oanda::fetch(env)))));
+            return true;
+        }
         let Some(key) = self.wanted() else {
             return false;
         };
@@ -565,6 +599,7 @@ impl Monitor {
                 ("↵ Start", Enter),
                 ("s Stop", Char('s')),
             ],
+            Some(Tab::Oanda(_)) => &[("x Close/cancel", Char('x')), ("r Refresh", Char('r'))],
         }
     }
 
@@ -580,7 +615,7 @@ impl Monitor {
     /// fetch it again, ←/→ move its cursor (Esc hides it), `+`/`-` zoom, PgUp/PgDn scroll and
     /// Home/End go to its oldest and newest bars. `e` and `x` work the run. On the runs ↑/↓
     /// select one, Enter opens it, Space marks it to compare and `s` sorts by the next column.
-    /// `e`, Enter and `s` work the live run.
+    /// `e`, Enter and `s` work the live run; ↑/↓, `x` and `r` an OANDA account.
     pub fn on_key(&mut self, key: KeyEvent) -> Cmd {
         match (key.modifiers, key.code) {
             (KeyModifiers::SHIFT, KeyCode::Left) => self.cycle(-1),
@@ -649,6 +684,11 @@ impl Monitor {
                     KeyCode::Char('s') => return Cmd::StopLive,
                     _ => {}
                 },
+                Some(&mut Tab::Oanda(env)) => {
+                    if let Some(act) = self.oanda[env as usize].on_key(code) {
+                        return Cmd::OandaAct(env, act);
+                    }
+                }
                 None => {}
             },
         }
@@ -756,6 +796,7 @@ impl Monitor {
             Tab::Run(id) => self.draw_run(frame, body, catalog, runs, id),
             Tab::Runs => self.draw_runs(frame, body, catalog, runs),
             Tab::Live => self.draw_live(frame, body),
+            Tab::Oanda(env) => self.oanda[env as usize].draw(frame, body, env),
         }
     }
 
@@ -1372,8 +1413,8 @@ impl Monitor {
             let hint = Paragraph::new(
                 "No live run yet. Enter starts the one above in a process of its own, which goes \
                  on after Quantika quits. --paper fills on the simulator, without it the venue's \
-                 testnet takes the orders (its keys must be set), and --mainnet trades real \
-                 money within --budget and --max-drawdown.",
+                 testnet or paper account takes the orders (its keys must be set, as docs/live.md \
+                 says), and --mainnet trades real money within --budget and --max-drawdown.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));
@@ -1808,10 +1849,14 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         monitor.on_key(key(KeyCode::Char('c')));
         monitor.on_key(key(KeyCode::Char(']')));
+        monitor.open_oanda(Env::Live);
+        monitor.open_oanda(Env::Live);
+        monitor.show(0);
 
         let mut again = Monitor::default();
         again.restore(&monitor.saved(), monitor.active);
         assert_eq!(again.tabs, monitor.tabs);
+        assert_eq!(again.tabs[3], Tab::Oanda(Env::Live), "opened once");
         assert_eq!(
             again.tabs[0],
             Tab::Chart {
@@ -1822,7 +1867,7 @@ mod tests {
             }
         );
         again.forget_run(4);
-        assert_eq!(again.tabs.len(), 2);
+        assert_eq!(again.tabs.len(), 3);
     }
 
     #[test]

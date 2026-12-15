@@ -62,7 +62,7 @@ curl -fsSL https://quantika.trade/install.sh | sh
 | **Quant research** | Fifteen metrics on every run: `total_return`, `cagr`, `volatility`, `sharpe`, `sortino`, `max_drawdown` and its length in days, `calmar`, `trades`, `win_rate`, `profit_factor`, `exposure`, `turnover`, `fees` and `final_equity`. Every run, its equity curve and its fills are kept in a SQLite catalog. Decisions are made on a bar's close and filled at the next open: there is no look-ahead to opt out of. |
 | **Portfolio management** | Many instruments in one run: `target_weight` takes each position to a share of equity. One base currency, with instruments priced in others valued through FX rates; shorts and leverage when you allow them. |
 | **Risk limits** | Every order is checked before any venue sees it: lot and tick rounding, no price yet, shorting, gross leverage, maximum order value, warm-up. A run trades within its `--budget`, and once equity falls `--max-drawdown` below its best it closes what it holds and stops. A live run refuses an account already holding more than its limits allow. |
-| **Live execution** | Binance spot and USDⓈ-M futures: testnet by default, `--paper` on live prices, or `--mainnet` when you mean it, with Ed25519 API keys. A run starts from the account's balances and positions, fetches the bars it missed, and reconciles after every reconnect. It runs as a daemon of its own that outlives the terminal app. |
+| **Live execution** | Binance spot and USDⓈ-M futures, testnet by default, with Ed25519 API keys; OANDA FX, metals and CFDs, on a practice account by default. `--paper` trades on live prices, and `--mainnet` with real money when you mean it. A run starts from the account's balances and positions, fetches the bars it missed, and reconciles after every reconnect. It runs as a daemon of its own that outlives the terminal app. |
 | **Derivatives** | Perpetual futures today: USDⓈ-M contracts with leverage and shorts, live and in backtests, through the same engine. Options chains, Greeks and volatility surfaces are next. |
 | **Agentic trading** | Claude Code, Codex and ten other coding agents run in the Terminal pane, inside your checkout, beside the charts and runs: they write strategies, test them and run backtests. The repo ships quant skills that teach them the traps: overfitting and the deflated Sharpe ratio, look-ahead and survivorship bias, cost models, position sizing. Next: agents that trade through the engine themselves, with every model response cached so their backtests stay deterministic. |
 
@@ -163,9 +163,9 @@ A symbol names its venue: `SPY` is Yahoo's, `binance:BTCUSDT` Binance spot, and
 | Yahoo Finance | `SPY`, `^GSPC`, `EURUSD=X`, `GC=F`… | Stocks, ETFs, indices, FX and futures: quotes and bars | Live |
 | Binance spot | `binance:SYMBOL` | Bars, live feed, orders | Live |
 | Binance USDⓈ-M | `binance-usdm:SYMBOL` | Bars, live feed, orders, leverage and shorts | Live |
-| Hyperliquid | | | Planned |
-| Alpaca | | | Planned |
-| Oanda | | | Planned |
+| Hyperliquid | `hyperliquid:COIN` | Perpetuals: bars, live feed, orders | Live |
+| Alpaca | `alpaca:SYMBOL` | US stocks and ETFs on paper and live accounts: bars, live feed, orders | Live |
+| OANDA | `oanda:INSTRUMENT` | FX, metals and CFDs on practice and live accounts: bars, live feed, orders, the account tab, and every v20 endpoint through `quantika-cli oanda` | Live |
 | Interactive Brokers | | | Planned |
 
 Intervals are `1m`, `5m`, `15m`, `30m`, `1h`, `1d` and `1wk`.
@@ -180,6 +180,7 @@ Intervals are `1m`, `5m`, `15m`, `30m`, `1h`, `1d` and `1wk`.
 | `strategies` | The registered strategies and their parameters |
 | `backtest NAME --symbols A,B [options] [param=value…]` | Runs a strategy over stored bars, or with `--ticks` over the ticks live runs recorded, prints its metrics and keeps the run |
 | `live NAME --symbols binance:A [options] [--paper \| --mainnet]` | Trades a strategy live until Ctrl+C or SIGTERM: see [Live trading](./docs/live.md) |
+| `oanda [--live] NAME [ARG…] [key=value…] [--body JSON]` | Calls any of OANDA's v20 endpoints and prints its JSON; with no NAME, lists them |
 | `bench [--instruments 100] [--bars 100000]` | How fast the engine replays and backtests, best and median of three |
 | `--version` | The installed version |
 
@@ -228,7 +229,7 @@ The same documents are on [quantika.trade/docs](https://quantika.trade/docs/).
 | [Architecture](./docs/architecture.md) | The crates, the one engine loop, events, the simulated venue, risk, metrics |
 | [Data](./docs/data.md) | `$QUANTIKA_HOME`, the bar and tick file formats, the catalog, what `fetch` does per source |
 | [Strategies](./docs/strategies.md) | Writing one, registering it, testing it |
-| [Live trading](./docs/live.md) | Testnet, paper and mainnet; Binance keys; replaying a run's ticks; the live daemon and its socket |
+| [Live trading](./docs/live.md) | Testnet, paper and mainnet; Binance keys; OANDA practice and live accounts and the `oanda` command; replaying a run's ticks; the live daemon and its socket |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Branches, Conventional Commits, the test lanes, CI, releases |
 | [SECURITY.md](./SECURITY.md) | Reporting a vulnerability, and handling exchange keys |
 | [CHANGELOG.md](./CHANGELOG.md) | Every version, generated from the commit history |
