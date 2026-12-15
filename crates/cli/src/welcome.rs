@@ -17,13 +17,14 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::style::Print;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 use unicode_width::UnicodeWidthStr;
 
+use crate::media::{self, Shown};
 use crate::modal::{self, LineInput};
 use crate::{session, theme};
 
@@ -55,7 +56,14 @@ struct Welcome {
     list: ListState,
     /// Where the list was drawn, for clicks.
     list_area: Rect,
+    /// The logo in pixels, drawn for the room it had, or `None` where it can't be.
+    logo: Option<(Size, Shown)>,
 }
+
+/// The cube and the wordmark, as on quantika.trade.
+const LOGO: &str = include_str!("../../../assets/brand/logo-dark.svg");
+/// The logo's height in rows, when the screen is tall enough for it.
+const LOGO_ROWS: u16 = 4;
 
 /// Shows the welcome until a folder is picked, or `None` to quit. Reads the terminal's events
 /// itself, so it runs before anything else does.
@@ -67,9 +75,8 @@ pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<P
     // The saved theme and window opacity, as the app has them. `main` puts the terminal's own
     // colors back on the way out.
     let mut look = String::new();
-    if let Some(name) = settings["theme"]
-        .as_str()
-        .filter(|name| *name != theme::OWN)
+    let name = settings["theme"].as_str().unwrap_or(theme::DEFAULT);
+    if name != theme::OWN
         && let Some(colors) = theme::sequence(name)
     {
         look += &colors;
@@ -210,6 +217,7 @@ impl Welcome {
             rows: Vec::new(),
             list: ListState::default(),
             list_area: Rect::default(),
+            logo: None,
         };
         welcome.refilter();
         welcome
@@ -325,8 +333,10 @@ impl Welcome {
             width,
             ..screen
         };
+        // The logo in pixels where the terminal draws them and there's room, else a line of text.
+        let logo = media::pixels() && screen.height >= 20;
         let [title, field, list, footer] = Layout::vertical([
-            Constraint::Length(3),
+            Constraint::Length(if logo { LOGO_ROWS + 3 } else { 3 }),
             Constraint::Length(2),
             Constraint::Min(1),
             Constraint::Length(1),
@@ -336,13 +346,28 @@ impl Welcome {
         let muted = Style::new().fg(theme::MUTED);
         let bold = Style::new().add_modifier(Modifier::BOLD);
 
-        let version = concat!(" v", env!("CARGO_PKG_VERSION"));
-        let heading = Line::from(vec![
-            Span::styled("◆ Quantika", accent.add_modifier(Modifier::BOLD)),
-            Span::styled(version, muted),
-            Span::raw("  Algorithmic and agentic trading in the terminal"),
-        ]);
-        frame.render_widget(Paragraph::new(vec![Line::default(), heading]), title);
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        let tagline = "  Algorithmic and agentic trading in the terminal";
+        if logo {
+            let room = Rect::new(title.x, title.y + 1, title.width, LOGO_ROWS);
+            let size = room.as_size();
+            if self.logo.as_ref().is_none_or(|(drawn, _)| *drawn != size) {
+                self.logo = media::svg(LOGO, size).ok().map(|shown| (size, shown));
+            }
+            if let Some((_, shown)) = &mut self.logo {
+                media::draw(frame, room, shown);
+            }
+            let line = Line::from(vec![Span::styled(version, muted), Span::raw(tagline)]);
+            let below = Rect::new(title.x, room.bottom(), title.width, 1);
+            frame.render_widget(Paragraph::new(line), below);
+        } else {
+            let heading = Line::from(vec![
+                Span::styled("◆ Quantika ", accent.add_modifier(Modifier::BOLD)),
+                Span::styled(version, muted),
+                Span::raw(tagline),
+            ]);
+            frame.render_widget(Paragraph::new(vec![Line::default(), heading]), title);
+        }
 
         let label = "Open a folder › ";
         let [label_area, input_area] =

@@ -103,3 +103,8 @@ fn keys_stop_short_of_the_more_row_and_tab_completes_the_folder() {
     );
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn the_logo_draws() {
+    assert!(media::svg(LOGO, Size::new(40, LOGO_ROWS)).is_ok());
+}
