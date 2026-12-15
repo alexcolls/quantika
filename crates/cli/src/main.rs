@@ -77,11 +77,12 @@ const DRAIN_BUDGET: Duration = Duration::from_millis(8);
 /// Bounded so a flood like `yes` blocks the reader instead of growing memory.
 const CHANNEL_SIZE: usize = 32;
 /// The commands. Any other first argument is the folder the app opens.
-const COMMANDS: [&str; 7] = [
+const COMMANDS: [&str; 8] = [
     "fetch",
     "ls",
     "strategies",
     "backtest",
+    "sweep",
     "live",
     "oanda",
     "bench",
@@ -93,8 +94,9 @@ fn main() -> ExitCode {
         Some(command) if COMMANDS.contains(&command) => run(command, &args[1..]),
         Some("-h" | "--help" | "help") => {
             println!(
-                "{USAGE}{}\n  quantika-cli {}\n  quantika-cli {}",
+                "{USAGE}{}\n  quantika-cli {}\n  quantika-cli {}\n  quantika-cli {}",
                 commands::BACKTEST_USAGE,
+                commands::SWEEP_USAGE,
                 commands::LIVE_USAGE,
                 oanda::USAGE
             );
@@ -182,6 +184,10 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
         "backtest" => {
             let ran = commands::backtest(&catalog()?, args)?;
             print!("{}", commands::report_text(&ran));
+            Ok(())
+        }
+        "sweep" => {
+            print!("{}", commands::sweep(&catalog()?, args)?);
             Ok(())
         }
         "live" => {
