@@ -2,7 +2,7 @@
 //! a line, a tab per backtest run, with its numbers, equity, drawdown and fills, and one for the
 //! live run, with its account, open orders, equity and log.
 //!
-//! A chart's bars come from Yahoo, Binance or Hyperliquid on a worker thread, and are fetched again once they
+//! A chart's bars come from Yahoo or a venue on a worker thread, and are fetched again once they
 //! are as old as one bar. Until they come, or when the fetch fails, the catalog's series shows.
 
 use std::collections::{HashMap, HashSet};
@@ -663,8 +663,9 @@ impl Monitor {
                  goes on when Quantika quits. --paper fills orders on the simulator; otherwise \
                  Binance's testnet takes them, with QUANTIKA_BINANCE_KEY and \
                  QUANTIKA_BINANCE_SECRET_FILE, or Hyperliquid's for hyperliquid: symbols, with \
-                 QUANTIKA_HYPERLIQUID_SECRET_FILE, and --mainnet trades real money, within the \
-                 --budget and --max-drawdown it needs.",
+                 QUANTIKA_HYPERLIQUID_SECRET_FILE, or an Alpaca paper account for alpaca: ones, \
+                 with QUANTIKA_ALPACA_KEY and QUANTIKA_ALPACA_SECRET_FILE, and --mainnet trades \
+                 real money, within the --budget and --max-drawdown it needs.",
             )
             .wrap(Wrap { trim: true })
             .style(Style::new().fg(MUTED));

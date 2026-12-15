@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use quantika_core::time::{DAY, MINUTE, fmt_date, fmt_ts, now, parse_date};
 use quantika_core::{AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Ts};
 use quantika_data::binance::{self, Market};
-use quantika_data::hyperliquid;
 use quantika_data::ticks::{self, Ticks};
 use quantika_data::{Catalog, History, NewRun, Series, yahoo};
+use quantika_data::{alpaca, hyperliquid};
 use quantika_engine::{Config, Ctx, Fees, Limits, Live, Replay, Report, Setup, Venue, stats};
+use quantika_exec::alpaca::Alpaca;
 use quantika_exec::binance::{Binance, Keys};
 use quantika_exec::hyperliquid::Hyperliquid;
 
@@ -19,23 +20,18 @@ fn text<E: ToString>(err: E) -> String {
 }
 
 /// The venue and the symbol `text` names: `binance:BTCUSDT`, `binance-usdm:BTCUSDT` for
-/// Binance's futures, `hyperliquid:BTC` for Hyperliquid's, or plain `SPY` for Yahoo.
+/// Binance's futures, `hyperliquid:BTC` for Hyperliquid's, `alpaca:SPY` for a US stock at
+/// Alpaca, or plain `SPY` for Yahoo.
 pub fn split_symbol(text: &str) -> Result<(&str, &str), String> {
+    let mut venues: Vec<_> = Market::ALL.iter().map(|m| m.venue()).collect();
+    venues.extend([hyperliquid::VENUE, alpaca::VENUE]);
     match text.split_once(':') {
         None => Ok((yahoo::VENUE, text)),
-        Some((venue, symbol))
-            if Market::from_venue(venue).is_some() || venue == hyperliquid::VENUE =>
-        {
-            Ok((venue, symbol))
-        }
-        Some((venue, _)) => {
-            let mut venues: Vec<_> = Market::ALL.iter().map(|m| m.venue()).collect();
-            venues.push(hyperliquid::VENUE);
-            Err(format!(
-                "no venue {venue}: there are {} and Yahoo's, unprefixed",
-                venues.join(", ")
-            ))
-        }
+        Some((venue, symbol)) if venues.contains(&venue) => Ok((venue, symbol)),
+        Some((venue, _)) => Err(format!(
+            "no venue {venue}: there are {} and Yahoo's, unprefixed",
+            venues.join(", ")
+        )),
     }
 }
 
@@ -47,18 +43,19 @@ pub fn label(instrument: &Instrument) -> String {
     }
 }
 
-/// `given`'s `interval` bars that opened in `from..to`, from Yahoo, Binance or Hyperliquid by
-/// its venue.
+/// `given`'s `interval` bars that opened in `from..to`, from Yahoo, Binance, Hyperliquid or
+/// Alpaca by its venue.
 pub fn history(given: &str, interval: Interval, from: Ts, to: Ts) -> Result<History, String> {
     let (venue, symbol) = split_symbol(given)?;
     match Market::from_venue(venue) {
         Some(market) => binance::history(market, symbol, interval, from, to),
         None if venue == hyperliquid::VENUE => hyperliquid::history(symbol, interval, from, to),
+        None if venue == alpaca::VENUE => alpaca::history(symbol, interval, from, to),
         None => yahoo::history(symbol, interval, from, to),
     }
 }
 
-/// Brings `given`'s `interval` bars into the catalog, from Yahoo, Binance or Hyperliquid. Yahoo's
+/// Brings `given`'s `interval` bars into the catalog, from Yahoo or a venue. Yahoo's
 /// daily and weekly series are fetched whole, from `from` or the start, and replace what was
 /// there, as a dividend adjusts all the bars before it. Other series are added to from where they
 /// end, or from `from`: the venues' intraday ones from 30 days back the first time. Returns what
@@ -407,7 +404,10 @@ pub const LIVE_USAGE: &str =
          simulator instead, and --mainnet trades for real. Futures are binance-usdm:BTCUSDT.
          hyperliquid:BTC,ETH trades Hyperliquid's perpetuals on its testnet, signed with the
          hex private key in the file QUANTIKA_HYPERLIQUID_SECRET_FILE names, for the account
-         QUANTIKA_HYPERLIQUID_ACCOUNT, if that's an API wallet's key.
+         QUANTIKA_HYPERLIQUID_ACCOUNT, if that's an API wallet's key. alpaca:SPY,QQQ trades
+         US stocks on the Alpaca account whose API key is QUANTIKA_ALPACA_KEY, its secret in
+         the file QUANTIKA_ALPACA_SECRET_FILE: a paper account's, or with --mainnet a live
+         one's. Alpaca's data needs the key too, even with --paper.
          A run at Binance starts from what the account holds, the quote currency's cash and
          the symbols' assets or positions, and reads it again after a reconnect; --cash is
          for --paper. It won't trade an account already holding more in its symbols than
@@ -443,7 +443,7 @@ pub fn live_spec(words: &[String]) -> Result<(Spec, Vec<String>, bool, bool), St
     Ok((spec, words, paper, mainnet))
 }
 
-/// Trades the strategy `words` describe on Binance or Hyperliquid until `stop` is set, then keeps the run and
+/// Trades the strategy `words` describe on its symbols' venue until `stop` is set, then keeps the run and
 /// returns its report. It warms up on the last 1000 bars, or those from `--from`. Lines like
 /// fills and closed bars go to `say`; `watch` sees the account after every event, and every
 /// quarter second with none, on the engine's thread, so it must not block.
@@ -516,6 +516,11 @@ pub fn live(
             let venue = Hyperliquid::connect(mainnet, keys, instruments, events.clone())?;
             Some(Box::new(venue))
         }
+        (On::Alpaca, false) => {
+            let keys = alpaca::Keys::from_env()?;
+            let venue = Alpaca::connect(mainnet, keys, instruments, events.clone())?;
+            Some(Box::new(venue))
+        }
     };
     let mode = match (paper, mainnet) {
         (true, _) => "paper",
@@ -534,6 +539,8 @@ pub fn live(
     let ticks = match on {
         On::Binance(market) => binance::tick_venue(market, testnet),
         On::Hyperliquid => hyperliquid::tick_venue(testnet),
+        // Its prices are the market's, from IEX, whichever account trades.
+        On::Alpaca => alpaca::VENUE.to_owned(),
     };
     say(format!(
         "recording ticks to {}",
@@ -544,6 +551,10 @@ pub fn live(
             binance::feed(market, testnet, symbols, next, interval, events, Some(home))
         }
         On::Hyperliquid => hyperliquid::feed(testnet, symbols, next, interval, events, Some(home)),
+        On::Alpaca => {
+            let keys = alpaca::Keys::from_env()?;
+            alpaca::feed(keys, symbols, next, interval, events, Some(home))
+        }
     }
     say(format!(
         "{} {mode} on {}, {} bars: warmed up on {warm} bars",
@@ -603,6 +614,7 @@ pub fn live(
         let at = match on {
             On::Binance(_) => "Binance",
             On::Hyperliquid => "Hyperliquid",
+            On::Alpaca => "Alpaca",
         };
         notes.push(format!("{open} order(s) still open at {at}"));
     }
@@ -623,6 +635,7 @@ pub fn live(
 enum On {
     Binance(Market),
     Hyperliquid,
+    Alpaca,
 }
 
 /// The one venue `symbols` are all on, which a live run trades on.
@@ -633,9 +646,11 @@ fn live_venue(symbols: &[String]) -> Result<On, String> {
         let here = match Market::from_venue(venue) {
             Some(market) => On::Binance(market),
             None if venue == hyperliquid::VENUE => On::Hyperliquid,
+            None if venue == alpaca::VENUE => On::Alpaca,
             None => {
                 return Err(format!(
-                    "{given}: live runs trade binance:, binance-usdm: or hyperliquid: symbols"
+                    "{given}: live runs trade binance:, binance-usdm:, hyperliquid: or alpaca: \
+                     symbols"
                 ));
             }
         };
