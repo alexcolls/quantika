@@ -20,10 +20,52 @@ fn themes_become_terminal_colors_and_accents_switch() {
     assert_eq!(sequence(OWN), Some(own), "0 gives the window its own");
     assert!(sequence("Nope").is_none());
 
+    // A theme the window hasn't got itself comes with its colors, a gradient's from the top.
+    let blacklight = user_var("QUANTIKA_THEME", "#0F0019 #D7B4FF #00F0FF");
+    assert!(sequence("Blacklight").unwrap().starts_with(&blacklight));
+    let colors = "#0A1430 #C8FFF0 #5CFFB0 #04211F #0A1430 #1E0B33";
+    assert!(
+        sequence(DEFAULT)
+            .unwrap()
+            .contains("\x1b]11;rgb:0e/11/16\x07"),
+        "Quantika Steel is a gradient theme of its own"
+    );
+    let lights = sequence("Northern Lights").unwrap();
+    assert!(lights.starts_with(&user_var("QUANTIKA_THEME", colors)));
+    assert!(
+        lights.contains("\x1b]11;rgb:0a/14/30\x07"),
+        "a terminal gets the middle"
+    );
+
     assert!(!set_accent("Purple"));
     assert!(set_accent("Magenta"));
     assert_eq!(accent(), Color::LightMagenta);
     set_accent("Cyan");
+}
+
+#[test]
+fn themes_have_their_own_names_and_gradients_are_themes_the_window_lacks() {
+    let mut names: Vec<&str> = THEMES.iter().map(|theme| theme.0).chain([OWN]).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), THEMES.len() + 1);
+    for (name, top, bottom) in GRADIENTS {
+        let index = THEMES.iter().position(|theme| theme.0 == name);
+        assert!(index.is_some_and(|index| index >= WINDOW_THEMES), "{name}");
+        assert_eq!(
+            gradient(name),
+            Some([top, THEMES[index.unwrap()].1, bottom])
+        );
+    }
+    assert_eq!(gradient("Netrunner"), None);
+    for (name, background, foreground, cursor) in THEMES {
+        for color in [background, foreground, cursor] {
+            assert!(
+                color.len() == 7 && u32::from_str_radix(&color[1..], 16).is_ok(),
+                "{name}: {color}"
+            );
+        }
+    }
 }
 
 /// `color` as the themes' palette has it.
@@ -70,10 +112,14 @@ fn contrast(a: &str, b: &str) -> f64 {
 
 #[test]
 fn footer_colors_read_on_every_themes_background() {
-    // 4.5 is WCAG's minimum for text. Popovers are on the palette's black.
-    let backgrounds =
-        (THEMES.iter().map(|theme| (theme.0, theme.1))).chain([("popover", PALETTE[0])]);
-    let text = [MUTED, RISE, FALL, NOTE].into_iter();
+    // 4.5 is WCAG's minimum for text. Popovers are on the palette's black, and a gradient
+    // theme's text can be anywhere on its gradient.
+    let gradients =
+        (GRADIENTS.iter()).flat_map(|&(name, top, bottom)| [(name, top), (name, bottom)]);
+    let backgrounds = (THEMES.iter().map(|theme| (theme.0, theme.1)))
+        .chain(gradients)
+        .chain([("popover", PALETTE[0])]);
+    let text = [MUTED, RISE, FALL, BRANCH, NOTE].into_iter();
     let accents = ACCENTS.iter().map(|&(_, accent)| accent);
     for (theme, background) in backgrounds {
         for color in text.clone().chain(accents.clone()) {
@@ -81,9 +127,14 @@ fn footer_colors_read_on_every_themes_background() {
             assert!(ratio >= 4.5, "{color:?} on {theme}: {ratio:.2}");
         }
     }
-    for (name, foreground) in THEMES.iter().map(|theme| (theme.0, theme.2)) {
-        let ratio = contrast(foreground, THEMES.iter().find(|t| t.0 == name).unwrap().1);
-        assert!(ratio >= 4.5, "{name}'s own text: {ratio:.2}");
+    for (name, background, foreground, _) in THEMES {
+        for background in gradient(name).unwrap_or([background; 3]) {
+            let ratio = contrast(foreground, background);
+            assert!(
+                ratio >= 4.5,
+                "{name}'s own text on {background}: {ratio:.2}"
+            );
+        }
     }
     // Chips: black text on the accent, and the palette's black.
     for (name, accent) in ACCENTS {

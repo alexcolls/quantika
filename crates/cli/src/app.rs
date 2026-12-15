@@ -532,11 +532,12 @@ impl App {
             .position(|(label, ..)| config["market_timeframe"] == *label)
             .unwrap_or(yahoo::D1);
         self.timeframe.store(timeframe, Ordering::Relaxed);
-        let theme = config["theme"].as_str().map(str::to_owned);
+        let theme = config["theme"]
+            .as_str()
+            .unwrap_or(theme::DEFAULT)
+            .to_owned();
         let opacity = theme::saved_opacity(config);
-        if let Some(name) = theme {
-            self.set_theme(&name);
-        }
+        self.set_theme(&theme);
         if let Some(percent) = opacity {
             self.set_opacity(percent);
         }
@@ -1012,7 +1013,7 @@ impl App {
         if let Some(dir) = project_in(item) {
             Some(dir == self.root)
         } else if let Some(name) = item.strip_prefix(THEME) {
-            Some(name == saved("theme").unwrap_or(theme::OWN))
+            Some(name == saved("theme").unwrap_or(theme::DEFAULT))
         } else if let Some(name) = item.strip_prefix(ACCENT) {
             Some(name == saved("accent").unwrap_or(theme::ACCENTS[0].0))
         } else if let Some(model) = item.strip_prefix(MODEL) {
@@ -1111,7 +1112,7 @@ impl App {
             );
             let name = self.config["theme"]
                 .as_str()
-                .unwrap_or(theme::OWN)
+                .unwrap_or(theme::DEFAULT)
                 .to_owned();
             self.set_theme(&name);
         }
