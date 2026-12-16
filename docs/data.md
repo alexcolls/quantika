@@ -119,10 +119,12 @@ keeps it:
 | `1h` | 729 days |
 | `1d`, `1wk` | all of it |
 
-**Binance** history comes from production's REST klines, 1000 bars a request, paced to stay
-inside the request weight, so a year of minutes takes a few minutes. Intraday series start 30 days
-back the first time unless `--from` says otherwise. Each instrument's tick, lot and currency come
-from the exchange's own description of it.
+**Binance** history under an hour comes a month a file from
+[data.binance.vision](https://data.binance.vision), Binance's archive, for the months before this
+one; the rest comes from production's REST klines, 1000 bars a request, paced to stay inside the
+request weight. A year of minutes takes under a minute, most of it this month's. Intraday series
+start 30 days back the first time unless `--from` says otherwise. Each instrument's tick, lot and
+currency come from the exchange's own description of it.
 
 **OANDA** history comes from its v20 candles, mid prices, 5000 a request, through the practice
 account's token if `QUANTIKA_OANDA_PRACTICE_TOKEN` is set, else the live one's

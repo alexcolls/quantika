@@ -76,6 +76,42 @@ fn curl(args: &[&str], from: &str) -> std::result::Result<Value, String> {
     })
 }
 
+/// `url`'s body, or None if it answers 404, fetched with curl. Busy answers are tried again:
+/// Dukascopy's 503s when asked too fast, among them.
+fn download(url: &str) -> std::result::Result<Option<Vec<u8>>, String> {
+    // -f: an error's body is never written, so what curl writes is the file, then the code.
+    let out = Command::new("curl")
+        .args(["-fsS", "-m", "600", "--retry", "4", "-A", "Mozilla/5.0"])
+        .args(["-w", "%{http_code}", url])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("couldn't run curl: {err}"))?;
+    let mut body = out.stdout;
+    let code = body.split_off(body.len().saturating_sub(3));
+    match (out.status.code(), &code[..]) {
+        (Some(0), b"200") => Ok(Some(body)),
+        (Some(22), b"404") => Ok(None),
+        (Some(22), code) => Err(format!("{url} answered {}", String::from_utf8_lossy(code))),
+        _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+    }
+}
+
+/// The first file in `zip`, deflated, as Binance's archives hold one.
+fn unzip(zip: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let at = |i: usize| {
+        zip.get(i..i + 2)
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    if !zip.starts_with(b"PK\x03\x04") || at(8) != 8 {
+        return Err("not a zip of a deflated file".into());
+    }
+    let data = (zip.get(30 + usize::from(at(26)) + usize::from(at(28))..)).ok_or("a cut zip")?;
+    // Its sizes needn't be read: inflating stops where the file ends. Up to 4 GiB, many times
+    // a busy day's trades, so a bad file can't take all the memory.
+    miniz_oxide::inflate::decompress_to_vec_with_limit(data, u32::MAX as usize)
+        .map_err(|err| format!("a zip that doesn't inflate: {:?}", err.status))
+}
+
 /// The events for bars `found` from REST by a live feed, each with its symbol's index, in
 /// time order, less any already had, with each symbol's next bar moved past them.
 pub(crate) fn caught_up(

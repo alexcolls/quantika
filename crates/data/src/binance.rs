@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use quantika_core::time::now;
+use quantika_core::time::{DAY, civil_from_days, days_from_civil, now};
 use quantika_core::{
     AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Quote, Trade, Ts,
 };
@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::ticks::Recorder;
 use crate::ws::{self, Message};
-use crate::{History, caught_up, note};
+use crate::{History, caught_up, download, note, unzip};
 
 /// Nanoseconds in a millisecond, Binance's unit of time.
 pub const MS: Ts = 1_000_000;
@@ -55,6 +55,14 @@ impl Market {
             (Market::Spot, true) => "https://testnet.binance.vision/api/v3",
             (Market::UsdM, false) => "https://fapi.binance.com/fapi/v1",
             (Market::UsdM, true) => "https://testnet.binancefuture.com/fapi/v1",
+        }
+    }
+
+    /// Where data.binance.vision keeps its files.
+    fn archive(self) -> &'static str {
+        match self {
+            Market::Spot => "https://data.binance.vision/data/spot",
+            Market::UsdM => "https://data.binance.vision/data/futures/um",
         }
     }
 }
@@ -150,14 +158,90 @@ pub fn history(
     to: Ts,
 ) -> Result<History, String> {
     let instrument = instrument(market, symbol)?;
-    let bars = klines(market.rest(false), symbol, interval, from, to)?;
+    // Under an hour, a month is more bars than a page: whole months come from their files.
+    let mut bars = match interval < Interval::H1 {
+        true => archived(market, symbol, interval, from, to)?,
+        false => Vec::new(),
+    };
+    let after = bars.last().map_or(from, |bar| bar.ts + interval.nanos());
+    bars.extend(klines(market.rest(false), symbol, interval, after, to)?);
     Ok(History { instrument, bars })
+}
+
+/// `symbol`'s `interval` bars from `from` to `to` in the months before this one, from
+/// data.binance.vision's monthly files: from the month of its first bar, which REST is asked
+/// for, up to the first month without a file, for REST to go on from.
+fn archived(
+    market: Market,
+    symbol: &str,
+    interval: Interval,
+    from: Ts,
+    to: Ts,
+) -> Result<Vec<Bar>, String> {
+    let name = interval_name(interval);
+    let rest = market.rest(false);
+    let url = format!(
+        "{rest}/klines?symbol={symbol}&interval={name}&startTime={}&limit=1",
+        from.max(0) / MS
+    );
+    let Some(first) = parse_klines(&get(&url)?)?.first().map(|bar| bar.ts) else {
+        return Ok(Vec::new());
+    };
+    let mut bars = Vec::new();
+    let mut start = month(first).0;
+    while start < month(now()).0.min(to) {
+        let (year, month_of_year, _) = civil_from_days(start / DAY);
+        let file = format!("{symbol}-{name}-{year}-{month_of_year:02}.zip");
+        let url = format!("{}/monthly/klines/{symbol}/{name}/{file}", market.archive());
+        let Some(zip) = download(&url)? else { break };
+        let month_bars = parse_archive(&unzip(&zip)?, |row| {
+            let number = |i: usize| row.get(i)?.parse().ok();
+            Some(Bar {
+                ts: archive_ts(row.first()?)?,
+                open: Price::from_f64(number(1)?),
+                high: Price::from_f64(number(2)?),
+                low: Price::from_f64(number(3)?),
+                close: Price::from_f64(number(4)?),
+                volume: Qty::from_f64(number(5)?),
+            })
+        })?;
+        bars.extend((month_bars.into_iter()).filter(|bar| (from..to).contains(&bar.ts)));
+        start = month(start).1;
+    }
+    Ok(bars)
+}
+
+/// The rows of a data.binance.vision file, each read by `row` from its fields: all of them,
+/// less the header futures' files start with.
+fn parse_archive<T>(csv: &[u8], row: impl Fn(&[&str]) -> Option<T>) -> Result<Vec<T>, String> {
+    let csv = std::str::from_utf8(csv).map_err(|_| "a Binance file that isn't text")?;
+    let mut lines = csv.lines().peekable();
+    lines.next_if(|line| !line.starts_with(|c: char| c.is_ascii_digit()));
+    (lines.map(|line| row(&line.split(',').collect::<Vec<_>>()).ok_or(line)))
+        .collect::<Result<_, _>>()
+        .map_err(|line| format!("a Binance file's row that isn't one: {line}"))
+}
+
+/// A time in an archive: in milliseconds, or in microseconds, as spot's are since 2025.
+fn archive_ts(text: &str) -> Option<Ts> {
+    let time: i64 = text.parse().ok()?;
+    Some(match time < 100_000_000_000_000 {
+        true => time * MS,
+        false => time * 1_000,
+    })
+}
+
+/// When the month `ts` falls in starts, and when the next does.
+fn month(ts: Ts) -> (Ts, Ts) {
+    let (year, month, _) = civil_from_days(ts.div_euclid(DAY));
+    let next = days_from_civil(year + i64::from(month == 12), month % 12 + 1, 1);
+    (days_from_civil(year, month, 1) * DAY, next * DAY)
 }
 
 /// `symbol`'s finished `interval` bars from `from` to `to` at `rest`, a page of 1000 at a time.
 ///
-/// ponytail: paced to stay inside the futures request weight, so a year of minutes takes a few
-/// minutes. Bulk history comes from data.binance.vision in phase 6.
+/// ponytail: paced to stay inside the futures request weight, so a month of minutes takes
+/// under a minute. Whole months before this one come from data.binance.vision instead.
 fn klines(
     rest: &str,
     symbol: &str,
@@ -445,6 +529,52 @@ mod tests {
     use super::*;
 
     const ID: InstrumentId = InstrumentId(3);
+
+    #[test]
+    fn archives_are_read_with_or_without_a_header_in_either_unit_of_time() {
+        // Spot's, since 2025, in microseconds; futures', in milliseconds after a header.
+        let spot =
+            b"1735689600000000,93576.0,94509.42,93489.03,94401.14,755.9901,1735693199999999\n";
+        let futures = b"open_time,open,high,low,close,volume\n1704067200000,42314.0,42603.2,42289.6,42503.5,8459.477\n";
+        let bar = |row: &[&str]| Some((archive_ts(row.first()?)?, row.get(4)?.to_string()));
+        let spot = parse_archive(spot, bar).unwrap();
+        assert_eq!(spot, [(1_735_689_600 * 1_000_000_000, "94401.14".into())]);
+        let futures = parse_archive(futures, bar).unwrap();
+        assert_eq!(futures, [(1_704_067_200 * 1_000_000_000, "42503.5".into())]);
+        assert!(
+            parse_archive(b"1,2\nnot,a,row\n", bar).is_err(),
+            "only a first row is a header"
+        );
+    }
+
+    #[test]
+    fn a_zip_holds_its_file_deflated() {
+        let csv = b"1704067200000,42314.0\n".repeat(50);
+        let packed = miniz_oxide::deflate::compress_to_vec(&csv, 6);
+        let mut zip = b"PK\x03\x04".to_vec();
+        zip.extend([20, 0, 0, 0, 8, 0]); // version, flags, deflated
+        zip.extend([0; 16]); // time, date, CRC and sizes, which aren't read
+        zip.extend([5, 0, 0, 0]); // the name's length, and no extra
+        zip.extend(b"a.csv");
+        zip.extend(&packed);
+        zip.extend(b"PK\x01\x02 and the rest of the zip");
+        assert_eq!(unzip(&zip).unwrap(), csv);
+        zip[8] = 0; // stored, not deflated
+        assert!(unzip(&zip).is_err());
+    }
+
+    #[test]
+    fn months_run_from_their_first_day_to_the_next_month_s() {
+        let day = |y, m, d| days_from_civil(y, m, d) * DAY;
+        assert_eq!(
+            month(day(2024, 2, 29) + 5),
+            (day(2024, 2, 1), day(2024, 3, 1))
+        );
+        assert_eq!(
+            month(day(2023, 12, 31)),
+            (day(2023, 12, 1), day(2024, 1, 1))
+        );
+    }
 
     fn parse(text: &str) -> Option<Event> {
         parse_message(text, &[("BTCUSDT".into(), ID)], Interval::M1, 42)
