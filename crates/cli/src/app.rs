@@ -106,7 +106,11 @@ const QUIT_ALL: &str = "Quit Quantika: all ";
 /// The Layout popover's row for Alt+Enter in the Quantika window.
 const FULL_SCREEN: &str = "Full screen, and back to the small window";
 const NEW_BACKTEST: &str = "New backtest…";
-/// The Runs popover's second row: the Live tab.
+/// The Runs popover's rows that type a research command at a new Terminal tab's prompt.
+const SWEEP: &str = "Sweep the last backtest…";
+const WALK: &str = "Walk the last backtest forward…";
+const MONTE_CARLO: &str = "Monte Carlo of the last backtest…";
+/// The Runs popover's row for the Live tab.
 const LIVE_RUN: &str = "Live run…";
 const ALL_RUNS: &str = "All runs, to sort and compare…";
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
@@ -190,6 +194,43 @@ fn project_in(item: &str) -> Option<PathBuf> {
 }
 
 /// The run a Runs popover row opens.
+/// The command line a Runs popover's research row types for the backtest `spec`, run by `exe`,
+/// and what to edit in it.
+fn research(item: &str, exe: &str, spec: &str) -> (String, &'static str) {
+    let exe = match exe.contains(|c: char| !c.is_ascii_alphanumeric() && !"/._-".contains(c)) {
+        true => format!("'{}'", exe.replace('\'', r"'\''")),
+        false => exe.to_owned(),
+    };
+    let (command, more, hint) = match item {
+        SWEEP => (
+            "sweep",
+            "",
+            "Give parameters values to try, 5,10,20 or 10..50:10, then Enter",
+        ),
+        WALK => (
+            "walk",
+            " --train 3y --test 1y",
+            "Give parameters values to try, and the spans, then Enter",
+        ),
+        _ => (
+            "mc",
+            " --paths 10000",
+            "Enter draws its trades 10,000 times",
+        ),
+    };
+    // Sweeps and walks replay bars, not ticks.
+    let mut words = spec.split_whitespace();
+    let mut kept = Vec::new();
+    while let Some(word) = words.next() {
+        match word {
+            "--ticks" if item != MONTE_CARLO => {}
+            "--latency-ms" if item != MONTE_CARLO => drop(words.next()),
+            word => kept.push(word),
+        }
+    }
+    (format!("{exe} {command} {}{more}", kept.join(" ")), hint)
+}
+
 fn run_in(item: &str) -> Option<i64> {
     item.strip_prefix('#')?
         .split_whitespace()
@@ -726,7 +767,7 @@ impl App {
                     let value = (run.metrics.iter()).find(|(n, _)| n == name);
                     stats::format(name, value.map_or(f64::NAN, |m| m.1))
                 };
-                let mut items = [NEW_BACKTEST, LIVE_RUN, ALL_RUNS]
+                let mut items = [NEW_BACKTEST, SWEEP, WALK, MONTE_CARLO, LIVE_RUN, ALL_RUNS]
                     .map(str::to_owned)
                     .to_vec();
                 items.extend(self.runs.iter().map(|run| {
@@ -868,6 +909,21 @@ impl App {
                 self.copy(path);
             }
             NEW_BACKTEST => self.backtest_form(&self.spec.clone()),
+            SWEEP | WALK | MONTE_CARLO => {
+                self.modal = None;
+                let exe = std::env::current_exe().map(|path| path.display().to_string());
+                let (line, hint) =
+                    research(item, &exe.unwrap_or("quantika-cli".into()), &self.spec);
+                match self.terms.new_tab(Kind::Shell, None) {
+                    Ok(()) => {
+                        // Typed ahead of the shell's prompt, to edit before Enter runs it.
+                        self.terms.paste(&line);
+                        self.set_focus(Focus::Terminal);
+                        self.message = Some(hint.into());
+                    }
+                    Err(err) => self.message = Some(format!("Can't start a shell: {err}")),
+                }
+            }
             ALL_RUNS => {
                 self.modal = None;
                 self.monitor.open_runs();
@@ -3408,11 +3464,32 @@ mod tests {
     }
 
     #[test]
+    fn research_rows_type_the_last_backtest_s_command() {
+        let spec = "sma_cross --symbols SPY fast=20 slow=100";
+        let line = |item, exe| research(item, exe, spec).0;
+        assert_eq!(
+            line(SWEEP, "/usr/bin/quantika-cli"),
+            "/usr/bin/quantika-cli sweep sma_cross --symbols SPY fast=20 slow=100"
+        );
+        assert_eq!(
+            line(WALK, "quantika-cli"),
+            "quantika-cli walk sma_cross --symbols SPY fast=20 slow=100 --train 3y --test 1y"
+        );
+        assert_eq!(
+            research(MONTE_CARLO, "/my bin/it's", "x --ticks").0,
+            r"'/my bin/it'\''s' mc x --ticks --paths 10000"
+        );
+        let ticked = "x --ticks --latency-ms 5 fast=5";
+        assert_eq!(research(SWEEP, "q", ticked).0, "q sweep x fast=5");
+    }
+
+    #[test]
     fn typed_symbols_and_popover_rows_read_right() {
         assert_eq!(symbol_text(" spy "), "SPY");
         assert_eq!(symbol_text("Binance:btcusdt"), "binance:BTCUSDT");
         assert_eq!(run_in("#12   sma_cross  +1.00%"), Some(12));
         assert_eq!(run_in(NEW_BACKTEST), None);
+        assert_eq!(run_in(SWEEP), None);
         assert_eq!(opacity_in("Window opacity: 70% (default)"), Some(70));
     }
 
