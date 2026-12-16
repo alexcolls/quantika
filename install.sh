@@ -9,7 +9,7 @@
 # that checkout, so an update never touches one with changes of your own: it says how to update it.
 set -eu
 
-REPO=https://github.com/alexcolls/quantika
+REPO=https://github.com/nexow-ai/quantika
 SRC=${QUANTIKA_SRC:-$HOME/quantika}
 MSRV=1.90
 
