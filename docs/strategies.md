@@ -97,3 +97,58 @@ the real binary and checks that the same bars give the same numbers twice.
 Before trusting a result, the skills under `.claude/skills/` (`ml4t-lookahead-bias`,
 `ml4t-backtest-overfitting`, `ml4t-deflated-sharpe` and the rest) are checklists worth running it
 past.
+
+## Tuning one
+
+Three commands take `backtest`'s words and look past a single run. They read bars only, not
+`--ticks`, and run on every core.
+
+### Sweeps
+
+```sh
+quantika-cli sweep sma_cross --symbols SPY,QQQ --from 2010-01-01 fast=5..50:5 slow=50..300:10 --top 8
+```
+
+`sweep` backtests every combination of the values given, over the same bars, and lists the best
+by `--by` (`sharpe` unless you say), which can be any of the metrics `backtest` prints. For
+drawdown, volatility, fees and turnover, less is better. A parameter's values are a list
+(`5,10,20`), a range with its step (`50..300:10`), or both. Up to 100,000 combinations run at once:
+the 260 above, over sixteen years of daily bars, take 0.06 s on 12 cores. Sweep runs aren't kept; the
+last line is the `backtest` command that keeps the best.
+
+The best of many is flattered by the search itself: with enough combinations, one does well by
+chance. Walk-forward and Monte Carlo are how to find out how much.
+
+### Walk-forward
+
+```sh
+quantika-cli walk sma_cross --symbols SPY,QQQ --from 2010-01-01 fast=5..50:5 slow=50..300:25 --train 3y --test 1y
+```
+
+`walk` sweeps the parameters over a training span, then runs the best of them over the test
+span after it, and steps on a test span at a time until the bars end. Spans are in `d`, `w`, `m`
+or `y`, and step by calendar months. Each run first goes through the bars before its span without
+trading, so the strategy's indicators are ready, and a training run never sees its test span.
+
+It lists each step's dates, pick, and score in training and in testing, then joins the test
+spans into one out-of-sample curve. On the command above, Sharpe averages 1.18 in training and 0.72
+in testing: the gap is what fitting the parameters to the past is worth, and the out-of-sample
+line is the number to expect.
+
+### Monte Carlo
+
+```sh
+quantika-cli mc sma_cross --symbols SPY --from 2010-01-01 fast=5 slow=120 --paths 10000
+```
+
+`mc` backtests the strategy and keeps the run, as `backtest` does, then draws its closed trades
+at random, with replacement, as many as it made, `--paths` times. Each trade counts as its PnL
+over the equity when its position opened, so trades of different sizes compound alike. It prints
+the 5th to the 95th percentile of total return and max drawdown over the paths, beside the same
+numbers for the trades in the order they came, and the share of paths that lost. `--seed` fixes
+the draws, whatever the number of cores.
+
+It sees trades only, before fees: a position still open at the end isn't drawn, drawdown is
+measured from one trade's close to the next, and trades that overlap count one after the other.
+With one symbol, no fees and every position closed by the end, its "as traded" total return is
+the backtest's.

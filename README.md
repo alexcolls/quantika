@@ -59,7 +59,7 @@ curl -fsSL https://quantika.trade/install.sh | sh
 | **HFT-grade core** | One event loop for backtests, tick replays and live runs. Memory-mapped bar files read zero-copy, fixed-point prices and sizes (`i64` × 10⁻⁹, money in `i128`), nanosecond UTC timestamps, and binaries compiled for the exact CPU they run on. No floats are ever matched, so every run reproduces to the last digit. |
 | **Market making** | Strategies see every quote and trade (`on_quote`, `on_trade`), rest limit orders, cancel and requote. The simulator works your limit order like the exchange would: it arrives after the latency you choose, takes the touch if it crosses, otherwise waits behind the size already showing; trades at its price eat the queue ahead, and it fills when its turn comes or the market trades or quotes through it. |
 | **Order book and tick data** | Every live run records best bid, best offer and trades as 56-byte records, one file per symbol per UTC day. `backtest --ticks` replays them on your own receive clock, with `--latency-ms`, so a paper run and its replay match fill for fill. |
-| **Quant research** | Fifteen metrics on every run: `total_return`, `cagr`, `volatility`, `sharpe`, `sortino`, `max_drawdown` and its length in days, `calmar`, `trades`, `win_rate`, `profit_factor`, `exposure`, `turnover`, `fees` and `final_equity`. Every run, its equity curve and its fills are kept in a SQLite catalog. Decisions are made on a bar's close and filled at the next open: there is no look-ahead to opt out of. |
+| **Quant research** | Fifteen metrics on every run: `total_return`, `cagr`, `volatility`, `sharpe`, `sortino`, `max_drawdown` and its length in days, `calmar`, `trades`, `win_rate`, `profit_factor`, `exposure`, `turnover`, `fees` and `final_equity`. Every run, its equity curve and its fills are kept in a SQLite catalog. Decisions are made on a bar's close and filled at the next open: there is no look-ahead to opt out of. `sweep` backtests every combination of a strategy's parameters on every core, `walk` tests the best of each training span on the span after it, and `mc` redraws a run's trades at random to show how much of its result was luck. |
 | **Portfolio management** | Many instruments in one run: `target_weight` takes each position to a share of equity. One base currency, with instruments priced in others valued through FX rates; shorts and leverage when you allow them. |
 | **Risk limits** | Every order is checked before any venue sees it: lot and tick rounding, no price yet, shorting, gross leverage, maximum order value, warm-up. A run trades within its `--budget`, and once equity falls `--max-drawdown` below its best it closes what it holds and stops. A live run refuses an account already holding more than its limits allow. |
 | **Live execution** | Binance spot and USDⓈ-M futures, testnet by default, with Ed25519 API keys; OANDA FX, metals and CFDs, on a practice account by default. `--paper` trades on live prices, and `--mainnet` with real money when you mean it. A run starts from the account's balances and positions, fetches the bars it missed, and reconciles after every reconnect. It runs as a daemon of its own that outlives the terminal app. |
@@ -107,6 +107,9 @@ quantika-cli fetch SPY QQQ                                   # daily bars from Y
 quantika-cli backtest sma_cross --symbols SPY,QQQ fast=20 slow=100
 quantika-cli fetch binance:BTCUSDT --interval 1h --from 2024-01-01
 quantika-cli backtest sma_cross --symbols binance:BTCUSDT --interval 1h --fee-bps 10
+quantika-cli sweep sma_cross --symbols SPY,QQQ fast=5..50:5 slow=50..300:25   # every combination
+quantika-cli walk sma_cross --symbols SPY,QQQ fast=5..50:5 slow=50..300:25 --train 3y --test 1y
+quantika-cli mc sma_cross --symbols SPY,QQQ fast=20 slow=100                  # how much was luck
 quantika-cli live sma_cross --symbols binance:BTCUSDT --interval 1m --paper --budget 5000 --max-drawdown 500
 quantika-cli                                                 # the terminal app
 quantika                                                     # the same, in a window of its own
@@ -179,6 +182,9 @@ Intervals are `1m`, `5m`, `15m`, `30m`, `1h`, `1d` and `1wk`.
 | `ls` | The catalog's series: symbol, interval, bar count, first and last date |
 | `strategies` | The registered strategies and their parameters |
 | `backtest NAME --symbols A,B [options] [param=value…]` | Runs a strategy over stored bars, or with `--ticks` over the ticks live runs recorded, prints its metrics and keeps the run |
+| `sweep NAME --symbols A,B [options] param=5,10 param=50..200:50 … [--by sharpe] [--top 20]` | Backtests every combination of the parameters' values on every core, and lists the best by any metric: see [Tuning one](./docs/strategies.md#tuning-one) |
+| `walk NAME --symbols A,B [options] param=… --train 3y --test 1y [--by sharpe]` | Walk-forward: picks the best parameters over each training span, runs them over the span after it, and joins those into one out-of-sample result |
+| `mc NAME --symbols A,B [options] [--paths 10000] [--seed 1]` | Monte Carlo: backtests and keeps the run, then redraws its trades at random into many paths and shows how return and drawdown spread |
 | `live NAME --symbols binance:A [options] [--paper \| --mainnet]` | Trades a strategy live until Ctrl+C or SIGTERM: see [Live trading](./docs/live.md) |
 | `oanda [--live] NAME [ARG…] [key=value…] [--body JSON]` | Calls any of OANDA's v20 endpoints and prints its JSON; with no NAME, lists them |
 | `bench [--instruments 100] [--bars 100000]` | How fast the engine replays and backtests, best and median of three |
@@ -228,7 +234,7 @@ The same documents are on [quantika.trade/docs](https://quantika.trade/docs/).
 |---|---|
 | [Architecture](./docs/architecture.md) | The crates, the one engine loop, events, the simulated venue, risk, metrics |
 | [Data](./docs/data.md) | `$QUANTIKA_HOME`, the bar and tick file formats, the catalog, what `fetch` does per source |
-| [Strategies](./docs/strategies.md) | Writing one, registering it, testing it |
+| [Strategies](./docs/strategies.md) | Writing one, registering it, testing it, tuning it with sweeps, walk-forward and Monte Carlo |
 | [Live trading](./docs/live.md) | Testnet, paper and mainnet; Binance keys; OANDA practice and live accounts and the `oanda` command; replaying a run's ticks; the live daemon and its socket |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Branches, Conventional Commits, the test lanes, CI, releases |
 | [SECURITY.md](./SECURITY.md) | Reporting a vulnerability, and handling exchange keys |
