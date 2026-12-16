@@ -1,0 +1,14 @@
+[package]
+name = "quantika-agents"
+description = "Quantika's discretionary strategies, which Claude decides"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
+quantika-data.workspace = true
+quantika-engine.workspace = true
+serde_json.workspace = true
+sha3.workspace = true
