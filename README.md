@@ -18,8 +18,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alexcolls/quantika/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alexcolls/quantika/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/alexcolls/quantika/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/alexcolls/quantika?sort=semver&display_name=tag&color=22863a"></a>
+  <a href="https://github.com/nexow-ai/quantika/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nexow-ai/quantika/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/nexow-ai/quantika/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/nexow-ai/quantika?sort=semver&display_name=tag&color=22863a"></a>
   <a href="./Cargo.toml"><img alt="Rust 1.90+" src="https://img.shields.io/badge/Rust-1.90%2B-CE422B?logo=rust&logoColor=white"></a>
   <a href="https://www.conventionalcommits.org/"><img alt="Conventional Commits" src="https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe5196"></a>
   <a href="./LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue"></a>
@@ -93,7 +93,7 @@ clones the latest release tag into `~/quantika` (`QUANTIKA_SRC` picks another fo
 By hand, with Rust 1.90 or newer:
 
 ```sh
-git clone https://github.com/alexcolls/quantika && cd quantika
+git clone https://github.com/nexow-ai/quantika && cd quantika
 make install    # quantika-cli and quantika into ~/.cargo/bin, with a menu entry and its icon
 ```
 

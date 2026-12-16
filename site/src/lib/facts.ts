@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const REPO = join(process.cwd(), '..');
 export const read = (path: string) => readFileSync(join(REPO, path), 'utf8');
 
-export const GITHUB = 'https://github.com/alexcolls/quantika';
+export const GITHUB = 'https://github.com/nexow-ai/quantika';
 export const INSTALL = 'curl -fsSL https://quantika.trade/install.sh | sh';
 
 const strings = (list: string) => [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);

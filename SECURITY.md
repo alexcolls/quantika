@@ -8,7 +8,7 @@ than data. Contribution rules live in [CONTRIBUTING.md](./CONTRIBUTING.md).
 **Do not open a public issue or pull request for a security problem.**
 
 Report it privately through
-[GitHub Security Advisories](https://github.com/alexcolls/quantika/security/advisories/new), or
+[GitHub Security Advisories](https://github.com/nexow-ai/quantika/security/advisories/new), or
 contact the repository owner ([@alexcolls](https://github.com/alexcolls)) directly. Please include:
 
 - what the issue is and which part it affects (order entry, a connector, the live socket, the
