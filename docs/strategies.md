@@ -4,12 +4,32 @@ A strategy is a Rust type that implements `quantika_engine::Strategy`, plus an e
 registry in [`crates/strategies`](../crates/strategies/src/lib.rs), which is how the CLI and the
 TUI find it by name. The same code backtests, replays recorded ticks and trades live.
 
-## The two that ship
+## The three that ship
 
 | Name | Parameters | What it does |
 |---|---|---|
 | `buy_hold` | — | Buys an equal share of equity in each symbol on its first bar, and holds |
 | `sma_cross` | `fast=20 slow=100` | Holds each symbol, at an equal share of equity, while the fast moving average of its closes is above the slow one; flat otherwise |
+| `agent` | `lookback=60 calls=100` | Claude decides: at each bar it is shown the account and each symbol's last `lookback` bars, none from after that moment, and answers with each symbol's share of equity, which goes out as market orders through the run's risk limits |
+
+### The agent
+
+`agent` asks `claude-opus-5-5`, or the model `QUANTIKA_AGENT_MODEL` names, at the effort
+`QUANTIKA_AGENT_EFFORT` sets (`medium` unless you say). It signs in with `ANTHROPIC_API_KEY`, or
+else the account `ant auth login` signed in to. Its answer also carries a note to itself, which it
+is shown at the next bar.
+
+Each answer is kept under `$QUANTIKA_HOME/agent` by a hash of its request, so a backtest run again
+asks nothing it asked before, costs nothing for it, and comes out the same. A run makes at most
+`calls` new calls: a backtest or a replay that runs out of them, or whose call fails, fails, as a
+result the agent didn't decide would mislead. A live run notes a failed call and asks again at the
+next bar. While a run warms up on history, the agent isn't asked.
+
+Its report adds `known_to_model`: the share of its decisions made on bars from before the model's
+training cutoff, whose outcome it may have read about. A backtest is only a test on bars after it.
+
+Every new call is paid for, and `sweep` and `walk` run a backtest per combination, and `walk` one
+per step too, each with `calls` of its own: count them before sweeping the agent.
 
 ## Writing one
 
