@@ -10,6 +10,7 @@ license.workspace = true
 quantika-core.workspace = true
 bytemuck.workspace = true
 memmap2.workspace = true
+miniz_oxide.workspace = true
 rusqlite.workspace = true
 futures-util.workspace = true
 ibapi.workspace = true

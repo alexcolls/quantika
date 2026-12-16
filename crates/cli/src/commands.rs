@@ -110,6 +110,31 @@ pub fn fetch(
     ))
 }
 
+/// Brings `given`'s trades from `from` to `to`, a day at a time, into its recorded ticks, from
+/// Binance's archives, for replays: days already there are kept. Returns what it did.
+pub fn fetch_ticks(catalog: &Catalog, given: &str, from: Ts, to: Ts) -> Result<String, String> {
+    let (venue, symbol) = split_symbol(given)?;
+    let Some(market) = Market::from_venue(venue) else {
+        return Err(format!("{given}: only Binance's archives have ticks"));
+    };
+    let (mut saved, mut trades, mut kept, mut missing) = (0, 0, 0, 0);
+    let mut day = from - from.rem_euclid(DAY);
+    while day < to {
+        if ticks::path(catalog.home(), venue, symbol, day).exists() {
+            kept += 1;
+        } else if let Some(day_trades) = binance::trades(market, symbol, day)? {
+            ticks::save_day(catalog.home(), venue, symbol, day, &day_trades).map_err(text)?;
+            (saved, trades) = (saved + 1, trades + day_trades.len());
+        } else {
+            missing += 1;
+        }
+        day += DAY;
+    }
+    Ok(format!(
+        "{given} ticks: {saved} days fetched, {trades} trades; {kept} days kept, {missing} not archived"
+    ))
+}
+
 /// A backtest, as `NAME --symbols A,B [options] [param=value…]` gives it.
 #[derive(Debug, PartialEq)]
 pub struct Spec {

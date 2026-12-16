@@ -107,6 +107,10 @@ paper runs). Then:
 Only the best bid and offer are recorded, not the book: a limit priced behind the best joins the
 back of all the size showing at its price once that price becomes the best.
 
+Where a symbol's ticks are trades alone, as Binance's archives keep them, each trade is the touch
+on both sides: market and stop orders take its price, plus slippage, and a limit at its price,
+with a queue ahead of it that isn't known, waits until the market trades through it.
+
 ### Either way
 
 Every order fills whole, whatever the bar's volume or the trades' size. That is fine while orders

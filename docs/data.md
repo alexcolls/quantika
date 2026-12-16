@@ -10,7 +10,8 @@ $QUANTIKA_HOME/
   catalog.db              SQLite: instruments, series, runs, fills, the watchlist
   bars/<interval>/<id>.bin  one file per instrument and interval
   ticks/<venue>/<SYMBOL>/<YYYY-MM-DD>.bin
-                          the quotes and trades live runs received, one file per day (UTC)
+                          the quotes and trades live runs received, or Binance's
+                          archives held, one file per day (UTC)
   live.sock               the live run's socket, while one runs
   live.log                what the last live run started from the TUI printed
 ```
@@ -51,7 +52,10 @@ last record, from a crash mid-append, is left out on read and cut off on the nex
 ## Tick files
 
 Every live run records the quotes and trades its feed receives, so `backtest --ticks` can replay
-what the engine actually saw ([Live trading](./live.md#replaying-a-run)). Testnet ticks go under the
+what the engine actually saw ([Live trading](./live.md#replaying-a-run)). `fetch --ticks` adds
+Binance's archived trades, each taken as received when it happened: the archive keeps no quotes
+of these years, so a replay of them fills on trades alone
+([Architecture](./architecture.md#on-ticks)). Testnet ticks go under the
 venue's name with `-testnet` after it (`binance-testnet`, `binance-usdm-testnet`), apart from the
 market's. OANDA's go under `oanda` whether the run is on practice or live, as practice is priced
 like live. OANDA has no public trades, so its ticks are quotes only.
@@ -119,10 +123,18 @@ keeps it:
 | `1h` | 729 days |
 | `1d`, `1wk` | all of it |
 
-**Binance** history comes from production's REST klines, 1000 bars a request, paced to stay
-inside the request weight, so a year of minutes takes a few minutes. Intraday series start 30 days
-back the first time unless `--from` says otherwise. Each instrument's tick, lot and currency come
-from the exchange's own description of it.
+**Binance** history under an hour comes a month a file from
+[data.binance.vision](https://data.binance.vision), Binance's archive, for the months before this
+one; the rest comes from production's REST klines, 1000 bars a request, paced to stay inside the
+request weight. A year of minutes takes under a minute, most of it this month's. Intraday series
+start 30 days back the first time unless `--from` says otherwise. Each instrument's tick, lot and
+currency come from the exchange's own description of it.
+
+`quantika-cli fetch SYMBOL… --ticks --from YYYY-MM-DD [--to YYYY-MM-DD]` brings a Binance symbol's
+trades, a day a file from the archive, into its [tick files](#tick-files), to replay. A day that
+has a file already keeps it, as one a live run recorded does, and the archive has a day's file
+the day after. Busy days are large: a day of BTCUSDT futures is a few million trades, over
+100 MB.
 
 **OANDA** history comes from its v20 candles, mid prices, 5000 a request, through the practice
 account's token if `QUANTIKA_OANDA_PRACTICE_TOKEN` is set, else the live one's

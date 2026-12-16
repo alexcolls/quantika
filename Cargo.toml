@@ -27,6 +27,8 @@ ibapi = { version = "6.2", default-features = false, features = ["sync"] }
 # Hyperliquid signs orders as Ethereum does: secp256k1 over Keccak-256 hashes.
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 memmap2 = "0.9"
+# Binance's archives are zips. Already built, under flate2.
+miniz_oxide = "0.9"
 portable-pty = "0.9"
 ratatui = "0.30"
 # Real pixels in WezTerm, kitty, iTerm2 and sixel terminals, half blocks elsewhere.

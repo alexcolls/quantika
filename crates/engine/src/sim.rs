@@ -156,6 +156,41 @@ impl SimVenue {
         latency: Ts,
         fills: &mut Vec<Fill>,
     ) {
+        self.touched(instrument, quote, true, now, latency, fills);
+    }
+
+    /// Fills, where `instrument`'s only ticks are trades, as in Binance's archives, what `trade`
+    /// reaches of its orders: it's the touch on both sides, of a size not known, so a limit
+    /// at its price waits to be traded through.
+    pub fn on_bare_trade(
+        &mut self,
+        instrument: &Instrument,
+        trade: &Trade,
+        now: Ts,
+        latency: Ts,
+        fills: &mut Vec<Fill>,
+    ) {
+        let unknown = Qty(UNKNOWN);
+        let quote = Quote {
+            ts: trade.ts,
+            bid: trade.price,
+            bid_qty: unknown,
+            ask: trade.price,
+            ask_qty: unknown,
+        };
+        self.touched(instrument, &quote, false, now, latency, fills);
+    }
+
+    /// Fills what the touch reaches; a limit at the touch is reached if `at_limit`.
+    fn touched(
+        &mut self,
+        instrument: &Instrument,
+        quote: &Quote,
+        at_limit: bool,
+        now: Ts,
+        latency: Ts,
+        fills: &mut Vec<Fill>,
+    ) {
         let orders = &mut self.orders[instrument.id.index()];
         if orders.is_empty() {
             return;
@@ -173,7 +208,10 @@ impl SimVenue {
                 false => (quote.bid, quote.ask, quote.ask_qty),
             };
             let worse = |price: Price| if buy { price + slip } else { price - slip };
-            let reached = |price: Price| if buy { touch <= price } else { touch >= price };
+            let reached = |price: Price| match buy {
+                true => touch < price || at_limit && touch == price,
+                false => touch > price || at_limit && touch == price,
+            };
             let price = match order.kind {
                 OrderKind::Market => Some(worse(touch)),
                 OrderKind::Stop(stop) => {
@@ -447,6 +485,7 @@ mod tests {
             (3, Side::Buy, 99.0),   // Below the bid, where the book isn't known.
             (4, Side::Buy, 100.05), // Crosses the ask: takes it, with no slippage.
             (5, Side::Sell, 100.5), // Above the ask.
+            (6, Side::Sell, 100.6),
         ] {
             venue.submit(order(id, side, OrderKind::Limit(p(price))));
         }
@@ -470,8 +509,8 @@ mod tests {
         venue.on_quote(&x, &quote(100.6, 1.0, 100.7), 5, 0, &mut fills);
         assert_eq!(
             priced(&fills[4..]),
-            [(5, 100.5)],
-            "the book came through it"
+            [(5, 100.5), (6, 100.6)],
+            "the book came through one, and to the other"
         );
         assert!(venue.open(x.id).is_empty() && venue.queue.is_empty());
     }

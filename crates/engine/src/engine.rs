@@ -488,9 +488,14 @@ impl<'a, S: Strategy> Engine<'a, S> {
             }
             Event::Trade { id, trade } => {
                 self.ctx.portfolio.mark(id, trade.price);
-                if self.tick_fills().is_some() {
+                if let Some(latency) = self.tick_fills() {
                     let start = self.fills.len();
+                    let quoted = self.ctx.quote(id).is_some();
                     let instrument = &self.ctx.instruments[id.index()];
+                    if !quoted {
+                        let (now, fills) = (self.ctx.now, &mut self.fills);
+                        (self.ctx.venue).on_bare_trade(instrument, &trade, now, latency, fills);
+                    }
                     (self.ctx.venue).on_trade(instrument, &trade, self.ctx.now, &mut self.fills);
                     self.settle(start);
                 }
@@ -840,6 +845,44 @@ mod tests {
             (1, 3 * DAY + 10, 102.0)
         );
         assert_eq!(report.events, 3, "one bar and two quotes after the warm-up");
+    }
+
+    #[test]
+    fn a_replay_of_trades_alone_fills_on_them() {
+        let series = bars(&[(100.0, 100.0, 100.0, 100.0); 3]);
+        let config = Config {
+            tick_latency: Some(10),
+            ..Config::default()
+        };
+        let script = Script(|ctx: &mut Ctx, id, _: &Bar| {
+            let at = |price| OrderKind::Limit(Price::from_f64(price));
+            let _ = ctx.submit(id, Side::Buy, Qty::from_f64(1.0), OrderKind::Market);
+            let _ = ctx.submit(id, Side::Buy, Qty::from_f64(2.0), at(101.0));
+            let _ = ctx.submit(id, Side::Buy, Qty::from_f64(3.0), at(100.5));
+        });
+        let trade = |ts: Ts, price: f64| Event::Trade {
+            id: InstrumentId(0),
+            trade: Trade {
+                ts,
+                price: Price::from_f64(price),
+                qty: Qty::from_f64(1.0),
+            },
+        };
+        let ticks = vec![
+            trade(3 * DAY + 5, 99.0),   // Before the orders are there.
+            trade(3 * DAY + 10, 101.0), // At the 101 limit, with a queue ahead not known.
+            trade(3 * DAY + 20, 100.5), // Through it, and at the other.
+            trade(3 * DAY + 30, 100.0),
+        ];
+        let setup = setup(vec![&series], config);
+        let report = replay(script, &setup, 2 * DAY, vec![Box::new(ticks.into_iter())]).unwrap();
+        let fills: Vec<_> = (report.fills.iter())
+            .map(|fill| (fill.ts - 3 * DAY, fill.qty.to_f64(), fill.price.to_f64()))
+            .collect();
+        assert_eq!(
+            fills,
+            [(10, 1.0, 101.0), (20, 2.0, 101.0), (30, 3.0, 100.5)]
+        );
     }
 
     #[test]

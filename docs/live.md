@@ -126,8 +126,8 @@ A run trades on one market: its symbols are all spot or all USDⓈ-M, and priced
 quantika-cli backtest NAME --symbols binance:BTCUSDT --interval 1m --ticks [--latency-ms N]
 ```
 
-A backtest with `--ticks` replays the quotes and trades live runs recorded
-([Data](./data.md#tick-files)), with the simulator filling orders on them
+A backtest with `--ticks` replays the quotes and trades live runs recorded, and Binance trades
+`fetch --ticks` brought ([Data](./data.md#tick-files)), with the simulator filling orders on them
 ([Architecture](./architecture.md#on-ticks)):
 
 - It spans the days recorded, unless `--from` and `--to` say otherwise.
