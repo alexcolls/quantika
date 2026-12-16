@@ -4,6 +4,35 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.17.0](https://github.com/nexow-ai/quantika/compare/v0.16.0...v0.17.0) (2026-12-16)
+
+### Features
+
+* **agents:** let Claude decide a run's trades ([ade368f](https://github.com/nexow-ai/quantika/commit/ade368f4e0744f105e769457c71a9da6ce6faafe))
+* **cli:** fetch Binance's archived trades to replay ([c44e2ed](https://github.com/nexow-ai/quantika/commit/c44e2edd012c26f4bdaabdc6c6d0b87268104f90))
+* **data:** fetch Binance's intraday history from its archive ([370db71](https://github.com/nexow-ai/quantika/commit/370db714561a867acf3e50bb2122ca9c431236d4))
+* **engine:** charge each closed trade its fees ([40c2b14](https://github.com/nexow-ai/quantika/commit/40c2b14f91982a5e7cc39050138197a5bf6a62a0))
+* **engine:** fill on trades where a replay has no quotes ([fa600bc](https://github.com/nexow-ai/quantika/commit/fa600bc25761b7e57fff516f839a8180d435e140))
+* **engine:** tell strategies when they are warming up ([1d0802e](https://github.com/nexow-ai/quantika/commit/1d0802e6f43acebec440c0198b5ca46b3cd424ea))
+* **strategies:** run the agent strategy by name ([fabc117](https://github.com/nexow-ai/quantika/commit/fabc117390e87a44a1a5569ec66d8525e2813b09))
+* **tui:** sweep, walk or Monte Carlo the last backtest from Runs ([6ee63ef](https://github.com/nexow-ai/quantika/commit/6ee63ef72f20a0b090d17780ff961d70277ed73b))
+
+### Bug Fixes
+
+* clone and link the repo at nexow-ai/quantika ([6a281d7](https://github.com/nexow-ai/quantika/commit/6a281d7a7f23b7292e044eb7b8cbb6c352d41143))
+* **engine:** count no drawdown days between two highs in a row ([86fc4ea](https://github.com/nexow-ai/quantika/commit/86fc4ea332950e1c40fe0af2697d3327ac206815))
+
+### Documentation
+
+* describe the agent strategy ([cb6fe52](https://github.com/nexow-ai/quantika/commit/cb6fe52880e16ed553911d1030e6bb25b23348a9))
+* run sweeps from the terminal app, and mc on ticks ([f4f6689](https://github.com/nexow-ai/quantika/commit/f4f66890370f633982cf1d6af3e9a52280721894))
+* say Monte Carlo trades pay their fees ([bf00a21](https://github.com/nexow-ai/quantika/commit/bf00a218ffa1bfe4ff32fa61b72860302380fc9e))
+* tune strategies with sweep, walk and mc ([4b00a0e](https://github.com/nexow-ai/quantika/commit/4b00a0e2acb40fc4ab9e74180faca05a7f784081))
+
+### Tests
+
+* **engine:** cover metrics and indicators edge cases ([ba86dbb](https://github.com/nexow-ai/quantika/commit/ba86dbb2f64ea44a36cde72ba8172014731c3805))
+
 ## [0.16.0](https://github.com/nexow-ai/quantika/compare/v0.15.0...v0.16.0) (2026-12-15)
 
 ### Features
