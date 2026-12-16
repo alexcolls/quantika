@@ -12,13 +12,13 @@ use std::thread;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use quantika_core::time::{DAY, civil_from_days, days_from_civil, now};
+use quantika_core::time::{DAY, civil_from_days, days_from_civil, fmt_date, now};
 use quantika_core::{
     AssetClass, Bar, Event, Instrument, InstrumentId, Interval, Price, Qty, Quote, Trade, Ts,
 };
 use serde_json::Value;
 
-use crate::ticks::Recorder;
+use crate::ticks::{Recorder, TRADE, Tick};
 use crate::ws::{self, Message};
 use crate::{History, caught_up, download, note, unzip};
 
@@ -209,6 +209,32 @@ fn archived(
         start = month(start).1;
     }
     Ok(bars)
+}
+
+/// `symbol`'s trades on the day from `day`, from data.binance.vision's daily file of them,
+/// aggregated as its feed sends them; None if it has no file of that day yet.
+///
+/// ponytail: each is taken as received when it happened, as the archive doesn't say; a replay's
+/// latency adds the wait for an order.
+pub fn trades(market: Market, symbol: &str, day: Ts) -> Result<Option<Vec<Tick>>, String> {
+    let date = fmt_date(day);
+    let file = format!("{symbol}-aggTrades-{date}.zip");
+    let url = format!("{}/daily/aggTrades/{symbol}/{file}", market.archive());
+    let Some(zip) = download(&url)? else {
+        return Ok(None);
+    };
+    let ticks = parse_archive(&unzip(&zip)?, |row| {
+        let ts = archive_ts(row.get(5)?)?;
+        Some(Tick {
+            received: ts,
+            ts,
+            kind: TRADE,
+            price: Price::from_f64(row.get(1)?.parse().ok()?),
+            qty: Qty::from_f64(row.get(2)?.parse().ok()?),
+            ..Tick::default()
+        })
+    })?;
+    Ok(Some(ticks))
 }
 
 /// The rows of a data.binance.vision file, each read by `row` from its fields: all of them,

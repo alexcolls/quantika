@@ -38,7 +38,7 @@ use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::SetTitle;
 use quantika_core::Interval;
-use quantika_core::time::parse_date;
+use quantika_core::time::{now, parse_date};
 use quantika_data::{Catalog, default_home};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -49,6 +49,8 @@ const USAGE: &str = "usage:
   quantika-cli fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]
                                 Yahoo's SPY, or binance:BTCUSDT, binance-usdm:BTCUSDT,
                                 hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD, ibkr:SPY
+  quantika-cli fetch SYMBOL… --ticks --from YYYY-MM-DD [--to YYYY-MM-DD]
+                                Binance's trades of each day, to replay
   quantika-cli ls
   quantika-cli strategies
   quantika-cli bench [--instruments 100] [--bars 100000]
@@ -141,17 +143,24 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
                 Some(name) => Interval::parse(name).ok_or_else(|| format!("no interval {name}"))?,
                 None => Interval::D1,
             };
-            let from = match option(args, "--from") {
-                Some(date) => Some(
-                    parse_date(date).ok_or_else(|| format!("{date} isn't a YYYY-MM-DD date"))?,
-                ),
-                None => None,
+            let date = |name| match option(args, name) {
+                Some(date) => (parse_date(date).map(Some))
+                    .ok_or_else(|| format!("{date} isn't a YYYY-MM-DD date")),
+                None => Ok(None),
             };
+            let (from, to) = (date("--from")?, date("--to")?);
+            let ticks = args.iter().any(|arg| arg == "--ticks");
+            match (ticks, from, to) {
+                (true, None, _) => return Err("fetch --ticks from when? --from YYYY-MM-DD".into()),
+                (false, _, Some(_)) => return Err("--to goes with --ticks".into()),
+                _ => {}
+            }
             let mut symbols = Vec::new();
             let mut words = args.iter();
             while let Some(word) = words.next() {
                 match word.as_str() {
-                    "--interval" | "--from" => drop(words.next()),
+                    "--interval" | "--from" | "--to" => drop(words.next()),
+                    "--ticks" => {}
                     flag if flag.starts_with("--") => {
                         return Err(format!("fetch has no option {flag}"));
                     }
@@ -164,7 +173,13 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
             let catalog = catalog()?;
             let mut failed = 0;
             for symbol in symbols {
-                match commands::fetch(&catalog, symbol, interval, from) {
+                let fetched = match (ticks, from) {
+                    (true, Some(from)) => {
+                        commands::fetch_ticks(&catalog, symbol, from, to.unwrap_or_else(now))
+                    }
+                    _ => commands::fetch(&catalog, symbol, interval, from),
+                };
+                match fetched {
                     Ok(said) => println!("{said}"),
                     Err(err) => {
                         eprintln!("{err}");

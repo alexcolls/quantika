@@ -131,6 +131,29 @@ pub fn events(ticks: &[Tick], id: InstrumentId) -> impl Iterator<Item = Event> +
     })
 }
 
+/// Saves `ticks` as `symbol`'s day `day` at `venue`, whole, unless the day has a file, as a day
+/// recorded live does: returns whether it did. It's written aside first, so a day there is whole.
+pub fn save_day(
+    home: &Path,
+    venue: &str,
+    symbol: &str,
+    day: Ts,
+    ticks: &[Tick],
+) -> io::Result<bool> {
+    let path = path(home, venue, symbol, day);
+    if path.exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(dir(home, venue, symbol))?;
+    let part = path.with_extension("part");
+    let mut file = File::create(&part)?;
+    file.write_all(&header())?;
+    file.write_all(bytemuck::cast_slice(ticks))?;
+    file.sync_all()?;
+    fs::rename(&part, &path)?;
+    Ok(true)
+}
+
 fn header() -> [u8; HEADER as usize] {
     let mut header = [0; HEADER as usize];
     header[..8].copy_from_slice(MAGIC);
@@ -322,6 +345,25 @@ mod tests {
                 qty: Qty::from_f64(0.25),
             },
         }
+    }
+
+    #[test]
+    fn a_saved_day_is_read_back_and_never_written_over() {
+        let home = std::env::temp_dir().join(format!("quantika-saved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let ticks = [
+            Tick::of(&trade(5, 100.0), 5).unwrap(),
+            Tick::of(&trade(9, 101.0), 9).unwrap(),
+        ];
+        assert!(save_day(&home, "binance", "BTCUSDT", 0, &ticks).unwrap());
+        assert!(
+            !save_day(&home, "binance", "BTCUSDT", 0, &ticks[..1]).unwrap(),
+            "kept"
+        );
+        let days = days(&home, "binance", "BTCUSDT").unwrap();
+        assert_eq!(days.len(), 1, "no part file is listed");
+        assert_eq!(Ticks::open(&days[0]).unwrap().ticks(), ticks);
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
