@@ -100,8 +100,10 @@ past.
 
 ## Tuning one
 
-Three commands take `backtest`'s words and look past a single run. They read bars only, not
-`--ticks`, and run on every core.
+Three commands take `backtest`'s words and look past a single run, on every core. `sweep` and
+`walk` read bars only, not `--ticks`. In the terminal app, the Runs popover's sweep, walk and
+Monte Carlo rows type the command for the last backtest at a new Terminal tab's prompt, to edit,
+then run with Enter.
 
 ### Sweeps
 
