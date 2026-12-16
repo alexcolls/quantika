@@ -148,7 +148,7 @@ the 5th to the 95th percentile of total return and max drawdown over the paths, 
 numbers for the trades in the order they came, and the share of paths that lost. `--seed` fixes
 the draws, whatever the number of cores.
 
-It sees trades only, before fees: a position still open at the end isn't drawn, drawdown is
-measured from one trade's close to the next, and trades that overlap count one after the other.
-With one symbol, no fees and every position closed by the end, its "as traded" total return is
-the backtest's.
+Each trade pays its share of the fees that opened it and of the fee that closed it. It sees
+trades only: a position still open at the end isn't drawn, drawdown is measured from one trade's
+close to the next, and trades that overlap count one after the other. With one symbol and every
+position closed by the end, its "as traded" total return is the backtest's, fees and all.
