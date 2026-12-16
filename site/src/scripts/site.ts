@@ -39,7 +39,7 @@ const RELEASE = 'quantika.release';
     const tag: string =
       hit && Date.now() - hit.t < 15 * 60_000
         ? hit.v
-        : await fetch('https://api.github.com/repos/alexcolls/quantika/releases/latest').then((r) => (r.ok ? r.json() : Promise.reject())).then((r) => r.tag_name);
+        : await fetch('https://api.github.com/repos/nexow-ai/quantika/releases/latest').then((r) => (r.ok ? r.json() : Promise.reject())).then((r) => r.tag_name);
     localStorage.setItem(RELEASE, JSON.stringify({ t: Date.now(), v: tag }));
     for (const el of $$('#ver, [data-release]')) el.textContent = el.id === 'ver' ? `${tag} ▴` : tag;
   } catch {}

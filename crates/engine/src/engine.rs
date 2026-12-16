@@ -109,7 +109,8 @@ pub struct Report {
     /// Equity in the base currency after each moment's events.
     pub equity: Vec<(Ts, f64)>,
     pub fills: Vec<Fill>,
-    /// Each closed trade's PnL, before fees, as a share of the equity just before it closed.
+    /// Each closed trade's PnL, after its share of the fees to open and close it, as a share of
+    /// the equity when its position opened.
     pub trade_returns: Vec<f64>,
     pub events: u64,
     /// Why the run stopped trading, if its limits stopped it.
@@ -260,6 +261,11 @@ impl<'a> Ctx<'a> {
     /// Why the run stopped trading, once its limits have stopped it.
     pub fn halted(&self) -> Option<Halt> {
         self.halted
+    }
+
+    /// Whether it is catching up on history, when orders are turned down.
+    pub fn warming(&self) -> bool {
+        self.warming
     }
 
     pub fn open_orders(&self, id: InstrumentId) -> &[Order] {

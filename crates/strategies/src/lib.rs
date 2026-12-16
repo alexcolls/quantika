@@ -3,6 +3,7 @@
 //! A new strategy is a module with a `Strategy` and an [`Entry`], listed in [`ALL`]. Each entry
 //! runs its own `Engine<ThatStrategy>`, so nothing is dynamically dispatched per event.
 
+pub mod agent;
 pub mod buy_hold;
 pub mod sma_cross;
 
@@ -94,7 +95,7 @@ impl Entry {
     }
 }
 
-pub const ALL: &[Entry] = &[buy_hold::ENTRY, sma_cross::ENTRY];
+pub const ALL: &[Entry] = &[buy_hold::ENTRY, sma_cross::ENTRY, agent::ENTRY];
 
 pub fn find(name: &str) -> Option<&'static Entry> {
     ALL.iter().find(|entry| entry.name == name)

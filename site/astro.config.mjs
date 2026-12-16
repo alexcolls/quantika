@@ -3,7 +3,7 @@
 import { satteri } from '@astrojs/markdown-satteri';
 import { defineConfig } from 'astro/config';
 
-const GITHUB = 'https://github.com/alexcolls/quantika';
+const GITHUB = 'https://github.com/nexow-ai/quantika';
 
 /** Links in docs/*.md, as the site serves them: other docs to their pages, the rest of the repo to GitHub. */
 const docLinks = {

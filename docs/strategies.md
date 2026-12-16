@@ -4,12 +4,32 @@ A strategy is a Rust type that implements `quantika_engine::Strategy`, plus an e
 registry in [`crates/strategies`](../crates/strategies/src/lib.rs), which is how the CLI and the
 TUI find it by name. The same code backtests, replays recorded ticks and trades live.
 
-## The two that ship
+## The three that ship
 
 | Name | Parameters | What it does |
 |---|---|---|
 | `buy_hold` | — | Buys an equal share of equity in each symbol on its first bar, and holds |
 | `sma_cross` | `fast=20 slow=100` | Holds each symbol, at an equal share of equity, while the fast moving average of its closes is above the slow one; flat otherwise |
+| `agent` | `lookback=60 calls=100` | Claude decides: at each bar it is shown the account and each symbol's last `lookback` bars, none from after that moment, and answers with each symbol's share of equity, which goes out as market orders through the run's risk limits |
+
+### The agent
+
+`agent` asks `claude-opus-5-5`, or the model `QUANTIKA_AGENT_MODEL` names, at the effort
+`QUANTIKA_AGENT_EFFORT` sets (`medium` unless you say). It signs in with `ANTHROPIC_API_KEY`, or
+else the account `ant auth login` signed in to. Its answer also carries a note to itself, which it
+is shown at the next bar.
+
+Each answer is kept under `$QUANTIKA_HOME/agent` by a hash of its request, so a backtest run again
+asks nothing it asked before, costs nothing for it, and comes out the same. A run makes at most
+`calls` new calls: a backtest or a replay that runs out of them, or whose call fails, fails, as a
+result the agent didn't decide would mislead. A live run notes a failed call and asks again at the
+next bar. While a run warms up on history, the agent isn't asked.
+
+Its report adds `known_to_model`: the share of its decisions made on bars from before the model's
+training cutoff, whose outcome it may have read about. A backtest is only a test on bars after it.
+
+Every new call is paid for, and `sweep` and `walk` run a backtest per combination, and `walk` one
+per step too, each with `calls` of its own: count them before sweeping the agent.
 
 ## Writing one
 
@@ -97,3 +117,60 @@ the real binary and checks that the same bars give the same numbers twice.
 Before trusting a result, the skills under `.claude/skills/` (`ml4t-lookahead-bias`,
 `ml4t-backtest-overfitting`, `ml4t-deflated-sharpe` and the rest) are checklists worth running it
 past.
+
+## Tuning one
+
+Three commands take `backtest`'s words and look past a single run, on every core. `sweep` and
+`walk` read bars only, not `--ticks`. In the terminal app, the Runs popover's sweep, walk and
+Monte Carlo rows type the command for the last backtest at a new Terminal tab's prompt, to edit,
+then run with Enter.
+
+### Sweeps
+
+```sh
+quantika-cli sweep sma_cross --symbols SPY,QQQ --from 2010-01-01 fast=5..50:5 slow=50..300:10 --top 8
+```
+
+`sweep` backtests every combination of the values given, over the same bars, and lists the best
+by `--by` (`sharpe` unless you say), which can be any of the metrics `backtest` prints. For
+drawdown, volatility, fees and turnover, less is better. A parameter's values are a list
+(`5,10,20`), a range with its step (`50..300:10`), or both. Up to 100,000 combinations run at once:
+the 260 above, over sixteen years of daily bars, take 0.06 s on 12 cores. Sweep runs aren't kept; the
+last line is the `backtest` command that keeps the best.
+
+The best of many is flattered by the search itself: with enough combinations, one does well by
+chance. Walk-forward and Monte Carlo are how to find out how much.
+
+### Walk-forward
+
+```sh
+quantika-cli walk sma_cross --symbols SPY,QQQ --from 2010-01-01 fast=5..50:5 slow=50..300:25 --train 3y --test 1y
+```
+
+`walk` sweeps the parameters over a training span, then runs the best of them over the test
+span after it, and steps on a test span at a time until the bars end. Spans are in `d`, `w`, `m`
+or `y`, and step by calendar months. Each run first goes through the bars before its span without
+trading, so the strategy's indicators are ready, and a training run never sees its test span.
+
+It lists each step's dates, pick, and score in training and in testing, then joins the test
+spans into one out-of-sample curve. On the command above, Sharpe averages 1.18 in training and 0.72
+in testing: the gap is what fitting the parameters to the past is worth, and the out-of-sample
+line is the number to expect.
+
+### Monte Carlo
+
+```sh
+quantika-cli mc sma_cross --symbols SPY --from 2010-01-01 fast=5 slow=120 --paths 10000
+```
+
+`mc` backtests the strategy and keeps the run, as `backtest` does, then draws its closed trades
+at random, with replacement, as many as it made, `--paths` times. Each trade counts as its PnL
+over the equity when its position opened, so trades of different sizes compound alike. It prints
+the 5th to the 95th percentile of total return and max drawdown over the paths, beside the same
+numbers for the trades in the order they came, and the share of paths that lost. `--seed` fixes
+the draws, whatever the number of cores.
+
+Each trade pays its share of the fees that opened it and of the fee that closed it. It sees
+trades only: a position still open at the end isn't drawn, drawdown is measured from one trade's
+close to the next, and trades that overlap count one after the other. With one symbol and every
+position closed by the end, its "as traded" total return is the backtest's, fees and all.

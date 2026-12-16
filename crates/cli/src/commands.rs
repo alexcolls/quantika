@@ -718,10 +718,10 @@ pub fn walk(catalog: &Catalog, words: &[String]) -> Result<String, String> {
 pub const MC_USAGE: &str = "mc NAME --symbols A,B [backtest's options…] [--paths 10000] [--seed 1]
          Monte Carlo: backtests the strategy and keeps the run, as backtest does, then draws
          its closed trades at random, with replacement, as many as it made, --paths times,
-         each trade's PnL a share of the equity before it. Lists how total return and max
-         drawdown spread over the paths, beside the trades as they came, and how many of the
-         paths lost. Trades only, before fees: a position still open at the end, and moves
-         within a trade, don't count, and trades that overlap count one after the other.";
+         each trade's PnL, after its fees, a share of the equity when it opened. Lists how
+         total return and max drawdown spread over the paths, beside the trades as they came,
+         and how many of the paths lost. Trades only: a position still open at the end, and
+         moves within a trade, don't count, and trades that overlap count one after the other.";
 
 /// The most paths one Monte Carlo draws.
 const MOST_PATHS: u64 = 1_000_000;

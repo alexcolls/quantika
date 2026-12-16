@@ -84,4 +84,23 @@ mod tests {
         ema.update(20.0);
         assert_eq!(ema.value(), Some(15.0));
     }
+
+    #[test]
+    fn sma_of_a_zero_window_is_the_last_value() {
+        let mut sma = Sma::new(0);
+        sma.update(4.0);
+        assert_eq!(sma.value(), Some(4.0));
+        sma.update(7.0);
+        assert_eq!(sma.value(), Some(7.0));
+    }
+
+    #[test]
+    fn ema_converges_to_a_constant_input() {
+        let mut ema = Ema::new(10);
+        ema.update(0.0);
+        for _ in 0..500 {
+            ema.update(50.0);
+        }
+        assert!((ema.value().unwrap() - 50.0).abs() < 1e-9);
+    }
 }
