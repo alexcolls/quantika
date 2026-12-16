@@ -55,15 +55,24 @@ pub fn metrics(equity: &[(Ts, f64)], activity: &Activity) -> Vec<(&'static str, 
     };
 
     let (mut peak, mut peak_at, mut max_dd, mut longest) = (first, start, 0.0_f64, 0);
+    // Whether the curve has been below `peak` since it was set: two highs in a row are no drawdown.
+    let mut below = false;
     for &(ts, value) in equity {
         if value >= peak {
-            longest = longest.max(ts - peak_at);
-            (peak, peak_at) = (value, ts);
-        } else if peak > 0.0 {
-            max_dd = max_dd.max(1.0 - value / peak);
+            if below {
+                longest = longest.max(ts - peak_at);
+            }
+            (peak, peak_at, below) = (value, ts, false);
+        } else {
+            below = true;
+            if peak > 0.0 {
+                max_dd = max_dd.max(1.0 - value / peak);
+            }
         }
     }
-    longest = longest.max(end - peak_at); // A drawdown still running.
+    if below {
+        longest = longest.max(end - peak_at); // A drawdown still running.
+    }
 
     let cagr = if years > 0.0 && first > 0.0 && last > 0.0 {
         (last / first).powf(1.0 / years) - 1.0
@@ -222,5 +231,60 @@ mod tests {
             "drawdowns see every point"
         );
         assert!((get(&m, "total_return") - 0.21).abs() < 1e-12);
+    }
+
+    fn idle() -> Activity<'static> {
+        Activity {
+            trades: &[],
+            fees: 0.0,
+            traded: 0.0,
+            exposure: 0.0,
+        }
+    }
+
+    #[test]
+    fn an_empty_curve_has_no_metrics() {
+        assert!(metrics(&[], &idle()).is_empty());
+    }
+
+    #[test]
+    fn a_curve_that_only_rises_has_no_drawdown_and_no_sortino() {
+        let equity: Vec<(Ts, f64)> = (0..=10)
+            .map(|day| (day * DAY, 100.0 * 1.01_f64.powi(day as i32)))
+            .collect();
+        let m = metrics(&equity, &idle());
+        assert_eq!(get(&m, "max_drawdown"), 0.0);
+        assert_eq!(get(&m, "max_drawdown_days"), 0.0);
+        assert_eq!(get(&m, "calmar"), 0.0, "no drawdown to divide by");
+        assert_eq!(get(&m, "sortino"), 0.0, "no downside deviation");
+        assert_eq!(get(&m, "win_rate"), 0.0, "no trades");
+    }
+
+    #[test]
+    fn cagr_compounds_over_whole_years() {
+        // 100 to 121 over two years is 10% a year.
+        let equity = [(0, 100.0), (YEAR, 110.0), (2 * YEAR, 121.0)];
+        let m = metrics(&equity, &idle());
+        assert!((get(&m, "cagr") - 0.10).abs() < 1e-12);
+    }
+
+    #[test]
+    fn format_reads_each_kind_of_metric() {
+        assert_eq!(format("max_drawdown_days", 231.4), "231 d");
+        assert_eq!(format("trades", 42.0), "42");
+        assert_eq!(format("turnover", 3.456), "3.46×/y");
+        assert_eq!(format("sharpe", 1.5234), "1.52");
+        assert_eq!(format("win_rate", f64::INFINITY), "—");
+    }
+
+    #[test]
+    fn a_drawdown_still_running_counts_until_the_end() {
+        let equity = [(0, 100.0), (DAY, 120.0), (2 * DAY, 110.0), (5 * DAY, 115.0)];
+        let m = metrics(&equity, &idle());
+        assert_eq!(
+            get(&m, "max_drawdown_days"),
+            4.0,
+            "from day 1's high to the last point"
+        );
     }
 }
