@@ -60,6 +60,46 @@ impl Ema {
     }
 }
 
+/// Ehlers' Super Smoother: a two-pole low-pass filter that passes cycles longer than `period`
+/// bars and cuts shorter ones, with less lag than an average as smooth. Seeded with the first
+/// value.
+pub struct LowPass {
+    c1: f64,
+    c2: f64,
+    c3: f64,
+    last: f64,
+    /// The last two values out, newest first.
+    out: Option<[f64; 2]>,
+}
+
+impl LowPass {
+    pub fn new(period: usize) -> LowPass {
+        let angle = std::f64::consts::SQRT_2 * std::f64::consts::PI / period.max(1) as f64;
+        let a = (-angle).exp();
+        let (c2, c3) = (2.0 * a * angle.cos(), -a * a);
+        LowPass {
+            c1: 1.0 - c2 - c3,
+            c2,
+            c3,
+            last: 0.0,
+            out: None,
+        }
+    }
+
+    pub fn update(&mut self, value: f64) {
+        let ([one, two], last) = match self.out {
+            Some(out) => (out, self.last),
+            None => ([value; 2], value),
+        };
+        let next = self.c1 * (value + last) / 2.0 + self.c2 * one + self.c3 * two;
+        (self.out, self.last) = (Some([next, one]), value);
+    }
+
+    pub fn value(&self) -> Option<f64> {
+        self.out.map(|[newest, _]| newest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +142,27 @@ mod tests {
             ema.update(50.0);
         }
         assert!((ema.value().unwrap() - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn low_pass_keeps_the_trend_and_cuts_the_wiggle() {
+        let mut low = LowPass::new(10);
+        assert_eq!(low.value(), None);
+        low.update(7.0);
+        assert_eq!(low.value(), Some(7.0));
+        // A constant passes as it is.
+        for _ in 0..10 {
+            low.update(7.0);
+        }
+        assert!((low.value().unwrap() - 7.0).abs() < 1e-9);
+        // 0, 10, 0, 10…: the shortest cycle there is, all cut, leaving its middle.
+        for at in 0..400 {
+            low.update(if at % 2 == 0 { 0.0 } else { 10.0 });
+        }
+        assert!(
+            (low.value().unwrap() - 5.0).abs() < 1e-6,
+            "{:?}",
+            low.value()
+        );
     }
 }

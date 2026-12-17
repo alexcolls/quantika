@@ -19,6 +19,7 @@ use quantika_core::{Bar, Interval, Price, Ts};
 use quantika_data::oanda::Env;
 use quantika_data::yahoo::format_price;
 use quantika_data::{Catalog, FillRow, RunInfo};
+use quantika_engine::indicators::LowPass;
 use quantika_engine::stats;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -65,6 +66,8 @@ pub enum Tab {
         symbol: String,
         timeframe: usize,
         candles: bool,
+        /// The period of the low-pass filter over its closes, if it has one.
+        lowpass: Option<usize>,
         view: View,
     },
     Run(i64),
@@ -148,6 +151,8 @@ pub enum Cmd {
     None,
     /// Ask for a symbol to chart.
     NewChart,
+    /// Ask for the period of the chart's low-pass filter, which is this one's.
+    AskLowPass(Option<usize>),
     /// The run's backtest, to edit and run again.
     EditRun(i64),
     DeleteRun(i64),
@@ -298,6 +303,7 @@ impl Monitor {
                 symbol: symbol.to_owned(),
                 timeframe: DAILY,
                 candles: true,
+                lowpass: None,
             });
             self.tabs.len() - 1
         });
@@ -305,6 +311,13 @@ impl Monitor {
             *timeframe = new;
         }
         self.active = at;
+    }
+
+    /// Draws a low-pass filter of `period` bars over the active chart, or none.
+    pub fn set_lowpass(&mut self, period: Option<usize>) {
+        if let Some(Tab::Chart { lowpass, .. }) = self.tabs.get_mut(self.active) {
+            *lowpass = period;
+        }
     }
 
     pub fn open_run(&mut self, id: i64) {
@@ -450,11 +463,13 @@ impl Monitor {
                     symbol,
                     timeframe,
                     candles,
+                    lowpass,
                     ..
                 } => json!({
                     "chart": symbol,
                     "timeframe": TIMEFRAMES[*timeframe].0,
                     "candles": candles,
+                    "lowpass": lowpass,
                 }),
                 Tab::Run(id) => json!({"run": id}),
                 Tab::Runs => json!({"runs": true}),
@@ -487,6 +502,7 @@ impl Monitor {
                     symbol: tab["chart"].as_str()?.to_owned(),
                     timeframe,
                     candles: tab["candles"].as_bool().unwrap_or(true),
+                    lowpass: (tab["lowpass"].as_u64()).and_then(|n| usize::try_from(n).ok()),
                     view: View::default(),
                 })
             })
@@ -576,6 +592,7 @@ impl Monitor {
                 ("[ Shorter", Char('[')),
                 ("] Longer", Char(']')),
                 ("c Line", Char('c')),
+                ("l Low-pass", Char('l')),
                 ("+ Zoom in", Char('+')),
                 ("- Zoom out", Char('-')),
                 ("r Refresh", Char('r')),
@@ -584,6 +601,7 @@ impl Monitor {
                 ("[ Shorter", Char('[')),
                 ("] Longer", Char(']')),
                 ("c Candles", Char('c')),
+                ("l Low-pass", Char('l')),
                 ("+ Zoom in", Char('+')),
                 ("- Zoom out", Char('-')),
                 ("r Refresh", Char('r')),
@@ -611,8 +629,8 @@ impl Monitor {
             .count()
     }
 
-    /// Shift+←/→ switch tabs. On a chart `[`/`]` change its timeframe, `c` its kind and `r`
-    /// fetch it again, ←/→ move its cursor (Esc hides it), `+`/`-` zoom, PgUp/PgDn scroll and
+    /// Shift+←/→ switch tabs. On a chart `[`/`]` change its timeframe, `c` its kind, `l` asks
+    /// for its low-pass filter's period and `r` fetches it again, ←/→ move its cursor (Esc hides it), `+`/`-` zoom, PgUp/PgDn scroll and
     /// Home/End go to its oldest and newest bars. `e` and `x` work the run. On the runs ↑/↓
     /// select one, Enter opens it, Space marks it to compare and `s` sorts by the next column.
     /// `e`, Enter and `s` work the live run; ↑/↓, `x` and `r` an OANDA account.
@@ -626,6 +644,7 @@ impl Monitor {
                     symbol,
                     timeframe,
                     candles,
+                    lowpass,
                     view,
                 }) => match code {
                     _ if view.on_key(code, self.chart_size.0, self.chart_size.1) => {}
@@ -639,6 +658,7 @@ impl Monitor {
                         *view = View::default();
                     }
                     KeyCode::Char('c') => *candles = !*candles,
+                    KeyCode::Char('l') => return Cmd::AskLowPass(*lowpass),
                     KeyCode::Char('r') => {
                         let key = (symbol.clone(), TIMEFRAMES[*timeframe].1);
                         self.failed.remove(&key);
@@ -791,8 +811,9 @@ impl Monitor {
                 symbol,
                 timeframe,
                 candles,
+                lowpass,
                 view,
-            } => self.draw_chart(frame, body, &symbol, timeframe, candles, view),
+            } => self.draw_chart(frame, body, &symbol, timeframe, (candles, lowpass), view),
             Tab::Run(id) => self.draw_run(frame, body, catalog, runs, id),
             Tab::Runs => self.draw_runs(frame, body, catalog, runs),
             Tab::Live => self.draw_live(frame, body),
@@ -808,7 +829,7 @@ impl Monitor {
         area: Rect,
         symbol: &str,
         timeframe: usize,
-        candles: bool,
+        (candles, lowpass): (bool, Option<usize>),
         view: View,
     ) {
         let [frames, heading, info, plot, times] = Layout::vertical([
@@ -900,14 +921,31 @@ impl Monitor {
         }
         values.push(Span::styled("  V ", muted));
         values.push(Span::raw(compact(under.volume.to_f64())));
+        // Over every bar, so the filter has settled by the first one shown.
+        let filtered: Vec<f64> = lowpass.map_or_else(Vec::new, |period| {
+            let mut filter = LowPass::new(period);
+            (bars.iter())
+                .map(|bar| {
+                    filter.update(bar.close.to_f64());
+                    filter.value().unwrap_or_default()
+                })
+                .collect()
+        });
+        if let (Some(period), Some(value)) = (lowpass, filtered.get(start + count - 1)) {
+            let value = cursor.map_or(*value, |at| filtered[at]);
+            values.push(Span::styled(format!("  LP{period} "), muted));
+            values.push(Span::styled(price(value), Style::new().fg(chart::OVERLAY)));
+        }
         frame.render_widget(Paragraph::new(Line::from(values)), info);
 
         // The picture, drawn again only when what it shows changed.
         let range = chart::range(shown);
-        let drawn = format!("chart {key:?} {candles} {last:?} {start} {count} {cursor:?}");
+        let drawn =
+            format!("chart {key:?} {candles} {lowpass:?} {last:?} {start} {count} {cursor:?}");
         let candles = Plot {
             bars: shown,
             candles,
+            overlay: filtered.get(start..start + count).unwrap_or_default(),
             cursor: cursor.map(|at| at - start),
             range,
         };
@@ -1849,6 +1887,9 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         monitor.on_key(key(KeyCode::Char('c')));
         monitor.on_key(key(KeyCode::Char(']')));
+        let asked = monitor.on_key(key(KeyCode::Char('l')));
+        assert!(matches!(asked, Cmd::AskLowPass(None)), "none yet");
+        monitor.set_lowpass(Some(30));
         monitor.open_oanda(Env::Live);
         monitor.open_oanda(Env::Live);
         monitor.show(0);
@@ -1863,6 +1904,7 @@ mod tests {
                 symbol: "SPY".into(),
                 timeframe: 6,
                 candles: false,
+                lowpass: Some(30),
                 view: View::default(),
             }
         );
