@@ -1639,6 +1639,11 @@ impl App {
                 let title = "Chart a symbol: SPY, BTC-USD, binance:BTCUSDT, binance-usdm:ETHUSDT, hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD, ibkr:SPY";
                 self.modal = Some(Modal::input(title, "", Then::Chart));
             }
+            Cmd::AskLowPass(period) => {
+                let title = "Low-pass filter over the closes: its period in bars, empty for none";
+                let period = period.unwrap_or(20).to_string();
+                self.modal = Some(Modal::input(title, &period, Then::LowPass));
+            }
             Cmd::EditRun(id) => {
                 let spec = (self.runs.iter()).find(|run| run.id == id);
                 let spec = spec.map_or_else(|| self.spec.clone(), |run| run.spec.clone());
@@ -2423,6 +2428,16 @@ impl App {
                     self.monitor.open_chart(&symbol, None);
                     self.set_focus(Focus::Monitor);
                 }
+            }
+            Then::LowPass => {
+                let period = match value.trim() {
+                    "" => None,
+                    text => Some(
+                        (text.parse().ok().filter(|&n: &usize| n > 0))
+                            .ok_or(format!("{text} isn't a number of bars"))?,
+                    ),
+                };
+                self.monitor.set_lowpass(period);
             }
             Then::Mainnet if value.trim() == "yes" => self.go_live(true),
             Then::Mainnet => self.message = Some("Not started".into()),

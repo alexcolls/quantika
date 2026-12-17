@@ -12,14 +12,19 @@ use resvg::tiny_skia::{
 
 use crate::theme::{self, FALL, MUTED, RISE};
 
+/// An indicator's line over the prices: yellow, apart from the candles' green and red.
+pub const OVERLAY: Color = Color::Yellow;
+
 /// The share of the height the volume takes, at the bottom.
 const VOLUME: f32 = 0.18;
 
-/// What a chart shows: its bars, as candles or a line of closes, the bar the cursor is on, if
-/// any, and the prices from its bottom to its top.
+/// What a chart shows: its bars, as candles or a line of closes, an indicator's line over them,
+/// a value a bar or none, the bar the cursor is on, if any, and the prices from its bottom to its
+/// top.
 pub struct Plot<'a> {
     pub bars: &'a [Bar],
     pub candles: bool,
+    pub overlay: &'a [f64],
     pub cursor: Option<usize>,
     pub range: (f64, f64),
 }
@@ -251,6 +256,22 @@ pub fn render(plot: &Plot, width: u32, height: u32) -> Option<RgbaImage> {
                 let fill = solid(paint, 40);
                 pixmap.fill_path(&area, &fill, FillRule::Winding, Transform::identity(), None);
             }
+        }
+
+        let mut path = PathBuilder::new();
+        for (index, &value) in plot.overlay.iter().enumerate() {
+            match index {
+                0 => path.move_to(x(index), y(value)),
+                _ => path.line_to(x(index), y(value)),
+            }
+        }
+        if let Some(overlay) = path.finish() {
+            let stroke = Stroke {
+                width: 1.5,
+                ..Stroke::default()
+            };
+            let paint = solid(OVERLAY, 255);
+            pixmap.stroke_path(&overlay, &paint, &stroke, Transform::identity(), None);
         }
 
         let last_y = y(last.close.to_f64());

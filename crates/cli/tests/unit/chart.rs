@@ -29,6 +29,7 @@ fn candles_rise_and_fall_where_their_prices_are() {
     let plot = Plot {
         bars: &bars,
         candles: true,
+        overlay: &[],
         cursor: None,
         range: (10.0, 20.0),
     };
@@ -77,4 +78,20 @@ fn a_drawdown_fills_up_to_zero_and_fills_are_marked_at_their_prices() {
     // The ▲ points up at -2, at a quarter of the way across.
     assert_eq!(at(&image, 50, 24), theme::pixel(RISE));
     assert_eq!(bounds(&[]), ((0.0, 1.0), (0.0, 1.0)));
+}
+
+#[test]
+fn an_indicator_s_line_is_drawn_at_its_values() {
+    // Flat at 12, under both candles' bodies' middles, which are at 15.
+    let bars = [bar(10.0, 20.0), bar(20.0, 10.0)];
+    let plot = Plot {
+        bars: &bars,
+        candles: true,
+        overlay: &[12.0, 12.0],
+        cursor: None,
+        range: (10.0, 20.0),
+    };
+    let image = render(&plot, 100, 100).unwrap();
+    let row = (prices_height(100) * 0.8) as u32;
+    assert_eq!(at(&image, 50, row), theme::pixel(OVERLAY));
 }

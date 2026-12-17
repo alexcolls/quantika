@@ -397,6 +397,12 @@ pub const COMMANDS: &[Command] = &[
         &[(Char('c'), NONE)],
     ),
     keys(
+        "Monitor: a low-pass filter over the chart",
+        "l",
+        Pane(Focus::Monitor),
+        &[(Char('l'), NONE)],
+    ),
+    keys(
         "Monitor: refresh the chart",
         "r",
         Pane(Focus::Monitor),
