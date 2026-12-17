@@ -1,11 +1,23 @@
-//! The simulated venue: resting orders, filled against the bars that come after them.
+//! The simulated venue: resting orders, filled against the bars that come after them, or
+//! against quotes and trades, tick by tick.
 //!
-//! ponytail: every order fills whole, whatever the bar's volume. Cap fills at a share of volume
+//! On ticks, an order reaches the venue a latency after it's placed. A market order then takes
+//! the touch: the ask for a buy, the bid for a sell. A stop triggers when the touch reaches it,
+//! and takes it. A limit that crosses the touch when it arrives takes the touch too; otherwise
+//! it rests in the queue at its price, behind the size shown there, or first if it betters the
+//! best price. Trades at its price use up the queue ahead of it, and it fills at its price once
+//! that's gone, or once the market trades or quotes through it.
+//!
+//! ponytail: every order fills whole, whatever the bar's volume or the trades' size, and only
+//! the best bid and offer are known, so a limit below the best joins behind all of the size
+//! shown once its price becomes the best. Cap fills at the size traded, and keep the depth,
 //! when sizes are big enough for that to matter.
 
+use std::collections::HashMap;
+
 use quantika_core::{
-    Bar, Fill, Instrument, InstrumentId, Money, Order, OrderId, OrderKind, Price, Qty, Side,
-    notional,
+    Bar, Fill, Instrument, InstrumentId, Money, Order, OrderId, OrderKind, Price, Qty, Quote, Side,
+    Trade, Ts, notional,
 };
 
 /// What a fill costs: basis points of its value, plus an amount per unit, at least `min`. In
@@ -34,7 +46,12 @@ pub struct SimVenue {
     /// Ticks a market or stop order pays past its price.
     slippage_ticks: i64,
     fees: Fees,
+    /// On ticks, the size resting ahead of each limit that has reached the venue, at its price.
+    /// `UNKNOWN` while its price is below the best, where the book isn't known.
+    queue: HashMap<OrderId, i64>,
 }
+
+const UNKNOWN: i64 = i64::MAX;
 
 impl SimVenue {
     pub fn new(instruments: usize, slippage_ticks: i64, fees: Fees) -> SimVenue {
@@ -42,6 +59,7 @@ impl SimVenue {
             orders: vec![Vec::new(); instruments],
             slippage_ticks,
             fees,
+            queue: HashMap::new(),
         }
     }
 
@@ -53,6 +71,7 @@ impl SimVenue {
 
     /// Whether order `id` was resting.
     pub fn cancel(&mut self, id: OrderId) -> bool {
+        self.queue.remove(&id);
         for orders in &mut self.orders {
             if let Some(at) = orders.iter().position(|order| order.id == id) {
                 orders.remove(at);
@@ -74,6 +93,15 @@ impl SimVenue {
             if orders[at].qty.0 <= 0 {
                 orders.remove(at);
             }
+        }
+    }
+
+    /// Sets what is left of order `id`, as its venue says, which goes once nothing is.
+    pub fn left(&mut self, id: OrderId, qty: Qty) {
+        if qty.0 <= 0 {
+            self.cancel(id);
+        } else if let Some(order) = self.orders.iter_mut().flatten().find(|o| o.id == id) {
+            order.qty = qty;
         }
     }
 
@@ -110,18 +138,153 @@ impl SimVenue {
                 let Some(price) = fill_price(order, bar, slip) else {
                     return true;
                 };
-                fills.push(Fill {
-                    order: order.id,
-                    inst: order.inst,
-                    ts: bar.ts,
-                    side: order.side,
-                    price,
-                    qty: order.qty,
-                    fee: self.fees.of(price, order.qty, instrument.multiplier),
-                });
+                fills.push(fill(order, bar.ts, price, self.fees, instrument.multiplier));
                 false
             });
         }
+    }
+}
+
+impl SimVenue {
+    /// Fills what `quote` reaches of `instrument`'s orders that have reached the venue by `now`,
+    /// `latency` after they were placed.
+    pub fn on_quote(
+        &mut self,
+        instrument: &Instrument,
+        quote: &Quote,
+        now: Ts,
+        latency: Ts,
+        fills: &mut Vec<Fill>,
+    ) {
+        self.touched(instrument, quote, true, now, latency, fills);
+    }
+
+    /// Fills, where `instrument`'s only ticks are trades, as in Binance's archives, what `trade`
+    /// reaches of its orders: it's the touch on both sides, of a size not known, so a limit
+    /// at its price waits to be traded through.
+    pub fn on_bare_trade(
+        &mut self,
+        instrument: &Instrument,
+        trade: &Trade,
+        now: Ts,
+        latency: Ts,
+        fills: &mut Vec<Fill>,
+    ) {
+        let unknown = Qty(UNKNOWN);
+        let quote = Quote {
+            ts: trade.ts,
+            bid: trade.price,
+            bid_qty: unknown,
+            ask: trade.price,
+            ask_qty: unknown,
+        };
+        self.touched(instrument, &quote, false, now, latency, fills);
+    }
+
+    /// Fills what the touch reaches; a limit at the touch is reached if `at_limit`.
+    fn touched(
+        &mut self,
+        instrument: &Instrument,
+        quote: &Quote,
+        at_limit: bool,
+        now: Ts,
+        latency: Ts,
+        fills: &mut Vec<Fill>,
+    ) {
+        let orders = &mut self.orders[instrument.id.index()];
+        if orders.is_empty() {
+            return;
+        }
+        let slip = Price(instrument.tick.0 * self.slippage_ticks);
+        let (queue, fees) = (&mut self.queue, self.fees);
+        orders.retain(|order| {
+            if order.ts.saturating_add(latency) > now {
+                return true; // Still on its way.
+            }
+            let buy = order.side == Side::Buy;
+            // The touch is what the order would take, and the near side where it would rest.
+            let (touch, near, shown) = match buy {
+                true => (quote.ask, quote.bid, quote.bid_qty),
+                false => (quote.bid, quote.ask, quote.ask_qty),
+            };
+            let worse = |price: Price| if buy { price + slip } else { price - slip };
+            let reached = |price: Price| match buy {
+                true => touch < price || at_limit && touch == price,
+                false => touch > price || at_limit && touch == price,
+            };
+            let price = match order.kind {
+                OrderKind::Market => Some(worse(touch)),
+                OrderKind::Stop(stop) => {
+                    let triggered = if buy { touch >= stop } else { touch <= stop };
+                    triggered.then(|| worse(touch))
+                }
+                OrderKind::Limit(limit) => {
+                    let resting = queue.get(&order.id).copied();
+                    match resting {
+                        None if reached(limit) => Some(touch),
+                        Some(_) if reached(limit) => Some(limit),
+                        _ => {
+                            let better = if buy { limit > near } else { limit < near };
+                            let ahead = match () {
+                                _ if better => 0,
+                                _ if near == limit => resting.unwrap_or(UNKNOWN).min(shown.0),
+                                _ => resting.unwrap_or(UNKNOWN),
+                            };
+                            queue.insert(order.id, ahead);
+                            None
+                        }
+                    }
+                }
+            };
+            let Some(price) = price else { return true };
+            queue.remove(&order.id);
+            fills.push(fill(order, now, price, fees, instrument.multiplier));
+            false
+        });
+    }
+
+    /// Fills `instrument`'s resting limits that `trade` uses up the queue ahead of, or trades
+    /// through.
+    pub fn on_trade(
+        &mut self,
+        instrument: &Instrument,
+        trade: &Trade,
+        now: Ts,
+        fills: &mut Vec<Fill>,
+    ) {
+        let orders = &mut self.orders[instrument.id.index()];
+        let (queue, fees) = (&mut self.queue, self.fees);
+        orders.retain(|order| {
+            let (OrderKind::Limit(limit), Some(ahead)) = (order.kind, queue.get_mut(&order.id))
+            else {
+                return true;
+            };
+            let through = match order.side {
+                Side::Buy => trade.price < limit,
+                Side::Sell => trade.price > limit,
+            };
+            if trade.price == limit && *ahead != UNKNOWN {
+                *ahead -= trade.qty.0;
+            }
+            if !through && *ahead >= 0 {
+                return true;
+            }
+            queue.remove(&order.id);
+            fills.push(fill(order, now, limit, fees, instrument.multiplier));
+            false
+        });
+    }
+}
+
+fn fill(order: &Order, ts: Ts, price: Price, fees: Fees, multiplier: i64) -> Fill {
+    Fill {
+        order: order.id,
+        inst: order.inst,
+        ts,
+        side: order.side,
+        price,
+        qty: order.qty,
+        fee: fees.of(price, order.qty, multiplier),
     }
 }
 
@@ -266,6 +429,90 @@ mod tests {
         ];
         let got = fills(&orders, &bar(100.0, 101.5, 98.5, 100.0), 0);
         assert_eq!(got, [(2, 99.0), (1, 101.0)]);
+    }
+
+    fn quote(bid: f64, bid_qty: f64, ask: f64) -> Quote {
+        Quote {
+            ts: 0,
+            bid: p(bid),
+            bid_qty: Qty::from_f64(bid_qty),
+            ask: p(ask),
+            ask_qty: Qty::from_f64(1.0),
+        }
+    }
+
+    fn trade(price: f64, qty: f64) -> Trade {
+        Trade {
+            ts: 0,
+            price: p(price),
+            qty: Qty::from_f64(qty),
+        }
+    }
+
+    fn priced(fills: &[Fill]) -> Vec<(u64, f64)> {
+        fills
+            .iter()
+            .map(|f| (f.order.0, f.price.to_f64()))
+            .collect()
+    }
+
+    #[test]
+    fn on_ticks_orders_wait_out_the_latency_then_take_the_touch() {
+        let x = instrument();
+        let mut venue = SimVenue::new(1, 1, Fees::default());
+        venue.submit(order(1, Side::Buy, OrderKind::Market));
+        venue.submit(order(2, Side::Sell, OrderKind::Stop(p(99.0))));
+        venue.submit(order(3, Side::Buy, OrderKind::Stop(p(105.0))));
+        let mut fills = Vec::new();
+        venue.on_quote(&x, &quote(100.0, 5.0, 100.02), 49, 50, &mut fills);
+        assert!(fills.is_empty(), "still on their way");
+        venue.on_quote(&x, &quote(99.0, 5.0, 99.02), 50, 50, &mut fills);
+        assert_eq!(
+            priced(&fills),
+            [(1, 99.03), (2, 98.99)],
+            "with a tick of slippage"
+        );
+        assert_eq!(venue.open(x.id).len(), 1);
+    }
+
+    #[test]
+    fn on_ticks_a_resting_limit_waits_its_turn_in_the_queue() {
+        let x = instrument();
+        let mut venue = SimVenue::new(1, 3, Fees::default());
+        for (id, side, price) in [
+            (1, Side::Buy, 100.0),  // Joins behind the 3 shown at the bid.
+            (2, Side::Buy, 100.01), // Betters the bid: first in line.
+            (3, Side::Buy, 99.0),   // Below the bid, where the book isn't known.
+            (4, Side::Buy, 100.05), // Crosses the ask: takes it, with no slippage.
+            (5, Side::Sell, 100.5), // Above the ask.
+            (6, Side::Sell, 100.6),
+        ] {
+            venue.submit(order(id, side, OrderKind::Limit(p(price))));
+        }
+        let mut fills = Vec::new();
+        venue.on_quote(&x, &quote(100.0, 3.0, 100.02), 0, 0, &mut fills);
+        assert_eq!(priced(&fills), [(4, 100.02)]);
+        venue.on_trade(&x, &trade(100.01, 0.1), 1, &mut fills);
+        venue.on_trade(&x, &trade(100.0, 2.0), 2, &mut fills);
+        assert_eq!(
+            priced(&fills[1..]),
+            [(2, 100.01)],
+            "1 still has 1 ahead of it"
+        );
+        venue.on_trade(&x, &trade(100.0, 1.5), 3, &mut fills);
+        venue.on_trade(&x, &trade(98.9, 1.0), 4, &mut fills);
+        assert_eq!(
+            priced(&fills[2..]),
+            [(1, 100.0), (3, 99.0)],
+            "its turn, then traded through"
+        );
+        venue.on_quote(&x, &quote(100.6, 1.0, 100.7), 5, 0, &mut fills);
+        assert_eq!(
+            priced(&fills[4..]),
+            [(5, 100.5), (6, 100.6)],
+            "the book came through one, and to the other"
+        );
+        assert!(venue.open(x.id).is_empty() && venue.queue.is_empty());
     }
 
     #[test]

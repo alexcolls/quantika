@@ -1,0 +1,99 @@
+---
+// Every page: the head, the bar on top, the site's footer, the status bar with live quotes, and
+// the search palette.
+import '../styles/site.css';
+import icon from '../../../assets/brand/icon.svg?url';
+import social from '../../../assets/brand/social.png?url';
+import { GITHUB, facts } from '../lib/facts.ts';
+import { icon as ic } from '../lib/icons.ts';
+
+interface Props {
+  title: string;
+  desc: string;
+  tab?: 'home' | 'docs' | 'install' | 'changelog' | '';
+  bodyClass?: string;
+  /** Whether this page streams the order book too, not just the footer's quotes. */
+  book?: boolean;
+}
+const { title, desc, tab = '', bodyClass = '', book = false } = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const tabs: [string, string, string][] = [
+  ['home', '/', '~'],
+  ['docs', '/docs/', 'docs'],
+  ['install', '/install/', 'install'],
+  ['changelog', '/changelog/', 'changelog'],
+];
+const cols: [string, [string, string][]][] = [
+  ['Product', [['Tour', '/#tour'], ['Engine', '/#engine'], ['Research lab', '/#lab'], ['Install', '/install/']]],
+  ['Learn', [['Docs', '/docs/'], ['Architecture', '/docs/architecture/'], ['Strategies', '/docs/strategies/'], ['Live trading', '/docs/live/']]],
+  ['Project', [['GitHub', GITHUB], ['Releases', `${GITHUB}/releases`], ['Changelog', '/changelog/'], ['Security', `${GITHUB}/blob/main/SECURITY.md`], ['License', '/license/'], ['Privacy', '/privacy/']]],
+];
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content={desc}>
+<meta name="theme-color" content="#0b0e14">
+<link rel="canonical" href={canonical}>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Quantika">
+<meta property="og:title" content={title}>
+<meta property="og:description" content={desc}>
+<meta property="og:url" content={canonical}>
+<meta property="og:image" content={new URL(social, Astro.site)}>
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href={icon} type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Saira:wdth,wght@100..125,200..500&display=swap">
+</head>
+<body class={bodyClass} data-book={book ? '' : undefined} data-version={facts.version}>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="brand" href="/" aria-label="Quantika home"><img src={icon} alt="" width="22" height="22"><b>QUANTIKA</b></a>
+  <nav class="tabs" aria-label="Site">
+    {tabs.map(([t, href, label], i) => <a href={href} class={t === tab ? 'on' : undefined} aria-current={t === tab ? 'page' : undefined}><i>{i + 1}:</i>{label}</a>)}
+  </nav>
+  <span class="grow"></span>
+  <button class="search" data-cmd="find" aria-label="Search the docs"><span>search</span><kbd>Ctrl</kbd><kbd>K</kbd></button>
+  <a class="gh" href={GITHUB}><Fragment set:html={ic('github')} />github ↗</a>
+</header>
+<slot />
+{bodyClass !== 'docs' && (
+  <footer class="site">
+    <div class="cols">
+      <div class="about">
+        <a class="brand" href="/"><img src={icon} alt="" width="22" height="22"><b>QUANTIKA</b></a>
+        <p>The low-latency engine for algorithmic and agentic trading. Research, backtest, replay and trade live, in Rust, on your own machine.</p>
+        <p class="muted">v{facts.version} · Apache-2.0 · no telemetry</p>
+      </div>
+      {cols.map(([head, links]) => (
+        <nav aria-label={head}><b>{head}</b>{links.map(([label, href]) => <a href={href}>{label}{href.startsWith('http') ? ' ↗' : ''}</a>)}</nav>
+      ))}
+    </div>
+    <div class="legal">
+      <span><a href="/license/">Apache License 2.0</a> · Not investment advice. Trading carries risk of loss.</span>
+      <a class="nexow" href="https://nexow.studio" target="_blank" rel="noopener" aria-label="Built by Nexow (opens in a new tab)"><span aria-hidden="true">Built by</span><i aria-hidden="true"></i></a>
+    </div>
+  </footer>
+)}
+<footer class="foot">
+  <span class="btns"><a href="/docs/">Docs<i>▴</i></a><a href="/install/">Install<i>▴</i></a><a href="/#lab">Lab<i>▴</i></a></span>
+  <span class="feedstate" id="feedstate" data-state="connecting"><b>●</b> <span>connecting</span></span>
+  <span class="ticker" id="ticker" aria-live="off"></span>
+  <a class="ver" id="ver" href="/changelog/" title="What changed">v{facts.version} ▴</a>
+</footer>
+<div class="palette" id="palette" hidden>
+  <div class="pbox" role="dialog" aria-modal="true" aria-label="Search">
+    <b class="ptitle">Search</b>
+    <input id="pal-input" autocomplete="off" spellcheck="false" aria-controls="pal-list" placeholder="Search the docs and the site">
+    <ul id="pal-list" role="listbox"></ul>
+    <div class="hint"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>Enter</kbd> open <kbd>Esc</kbd> close</div>
+  </div>
+</div>
+<script>import '../scripts/site.ts';</script>
+</body>
+</html>

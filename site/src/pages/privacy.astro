@@ -1,0 +1,20 @@
+---
+import Base from '../layouts/Base.astro';
+import { icon } from '../lib/icons.ts';
+---
+<Base title="Privacy · Quantika" desc="No analytics, no cookies, no account. Every request this site and Quantika make." tab="">
+<main id="main" class="page">
+  <section class="block">
+    <b class="ptitle"><span>01</span>privacy</b>
+    <h1 class="big">Privacy</h1>
+    <p class="lede">No analytics, no cookies, no account, no telemetry. Here is every request this site makes from your browser, and what Quantika itself talks to. Last updated December 14, 2026.</p>
+    <ul class="points">
+      <li><Fragment set:html={icon('depth')} /><div><b>Binance market data.</b> The home page’s order book, trades and the footer’s quotes come straight from Binance’s public market-data endpoints, <code>data-stream.binance.vision</code> and <code>data-api.binance.vision</code>, to your browser. Binance sees your IP address, as any website you visit would; no key or account is involved. Other pages ask for the footer’s quotes only.</div></li>
+      <li><Fragment set:html={icon('tag')} /><div><b>GitHub.</b> The latest release’s version comes from <code>api.github.com</code>, kept in your browser’s local storage for 15 minutes.</div></li>
+      <li><Fragment set:html={icon('book')} /><div><b>Fonts.</b> JetBrains Mono and Saira come from Google Fonts, which sees your IP address.</div></li>
+      <li><Fragment set:html={icon('lock')} /><div><b>Hosting.</b> Cloudflare serves the site. It keeps the request logs any web host does; we add nothing to them.</div></li>
+      <li><Fragment set:html={icon('cpu')} /><div><b>Quantika itself</b> talks only to the data sources and venues you use (Yahoo Finance, Binance, Hyperliquid, Alpaca, OANDA) and to GitHub when you install or update it. Your data, runs and keys stay on your machine; exchange keys are read from the files and environment variables you set, never stored by Quantika.</div></li>
+    </ul>
+  </section>
+</main>
+</Base>

@@ -1,0 +1,5 @@
+# quantika-cli's: your own .zprofile. See .zshenv here.
+ZDOTDIR=$QUANTIKA_USER_ZDOTDIR
+[[ -r $ZDOTDIR/.zprofile ]] && source $ZDOTDIR/.zprofile
+QUANTIKA_USER_ZDOTDIR=$ZDOTDIR
+ZDOTDIR=$_quantika_zdotdir

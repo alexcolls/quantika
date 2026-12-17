@@ -1,0 +1,96 @@
+{
+  "skills": {
+    "ml4t-backtest-overfitting": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "c83fdbc16d653e257c93c36df96dc2d08bd6c03e80eb1b9ea3a016c8feb9f3c4",
+      "skillPath": "concepts/backtest-overfitting/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-build-bars": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "382f3983a6c9a5008baaf8955f3632233789c2e2b14c09c655fc563a494509d3",
+      "skillPath": "data/build-bars/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-calendar-ops": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "fdf0dcba97c365915ab248428770bcc1b2d866e5d70742eafc4e554d36e85147",
+      "skillPath": "data/calendar-ops/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-cost-model": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "3dc483cd2da405d625396c42362a69663c6086ad9632d30fe4bd1584970e5957",
+      "skillPath": "backtest/cost-model/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-deflated-sharpe": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "06c8090322fe2a093311b8acff193919cce1c91729ab058fe4b7a55be44a6f98",
+      "skillPath": "validation/deflated-sharpe/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-lookahead-bias": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "19c13daadd5a17c35baeee5c2ba342ef6e204d6dd872affc9c41c94243afeea1",
+      "skillPath": "concepts/lookahead-bias/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-position-sizing": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "59b20d592129f5fc0e7fa094c34857f671cf206cac23e614d567344b1652eea0",
+      "skillPath": "portfolio/position-sizing/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-risk-metrics": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "06ee10802853c996ea211bcb8ca6f4ca27a76448b3ab57255b8f2f67643c02b3",
+      "skillPath": "portfolio/risk-metrics/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-run-backtest": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "937dcd49dc85f26493c86992b826da3a60e096ef8f2bb6e179f4a8cf3074c939",
+      "skillPath": "backtest/run-backtest/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-survivorship-bias": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "8528baa8af7693dce4e9ebb8efce30fa860afa0a0e9e4e588d76a3a071fee27e",
+      "skillPath": "concepts/survivorship-bias/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-tearsheet": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "40c71c114d47466e0ca68199667f03fd58d2b31d5ce3b9d5cf61ea2019f29e83",
+      "skillPath": "backtest/tearsheet/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "ml4t-validate-data": {
+      "commit": "d15f42f23df7a372f241aafe3ad54fda61ada0de",
+      "computedHash": "a3fc9fecb49f9788fc2b54cb611b095c161baa362d569efeb78a37f3156eb7ba",
+      "skillPath": "data/validate-data/SKILL.md",
+      "source": "ml4t/skills",
+      "sourceType": "github"
+    },
+    "rust-low-latency": {
+      "commit": "649a772b230c73d61c09a92da2f3f992c93104bb",
+      "computedHash": "b30a5bd9e2382dc329df5420055b4c495914b904f329b5166629f337b640f0d4",
+      "skillPath": "SKILL.md",
+      "source": "alexcolls/rust-low-latency",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

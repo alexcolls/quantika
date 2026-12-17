@@ -3,7 +3,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::instrument::InstrumentId;
-use crate::num::{Price, Qty};
+use crate::num::{Money, Price, Qty};
 use crate::order::{Fill, OrderId};
 use crate::time::Ts;
 
@@ -62,12 +62,26 @@ pub enum Event {
         order: OrderId,
         ts: Ts,
     },
+    /// The live venue has read the account, as a run starts and after it reconnects: the
+    /// engine takes what it holds from its venue's `account()` (quantika-engine's `Venue`).
+    Account {
+        ts: Ts,
+    },
+    /// Money moved into the live venue's account from outside the run, or out of it below
+    /// zero: a deposit, a withdrawal or a transfer between wallets. In the base currency.
+    Transfer {
+        ts: Ts,
+        amount: Money,
+    },
 }
 
 impl Event {
     pub fn ts(&self) -> Ts {
         match self {
-            Event::Bar { ts, .. } | Event::Closed { ts, .. } => *ts,
+            Event::Bar { ts, .. }
+            | Event::Closed { ts, .. }
+            | Event::Account { ts }
+            | Event::Transfer { ts, .. } => *ts,
             Event::Quote { quote, .. } => quote.ts,
             Event::Trade { trade, .. } => trade.ts,
             Event::Fill(fill) => fill.ts,

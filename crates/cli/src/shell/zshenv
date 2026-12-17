@@ -1,0 +1,7 @@
+# quantika-cli's, as ZDOTDIR for a terminal tab's zsh: your own .zshenv, then .zprofile and .zshrc
+# here run yours. The last one gives ZDOTDIR back and puts the git branch in your prompt.
+_quantika_zdotdir=$ZDOTDIR
+ZDOTDIR=${QUANTIKA_USER_ZDOTDIR:-$HOME}
+[[ -r $ZDOTDIR/.zshenv ]] && source $ZDOTDIR/.zshenv
+QUANTIKA_USER_ZDOTDIR=$ZDOTDIR
+ZDOTDIR=$_quantika_zdotdir

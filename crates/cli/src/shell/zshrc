@@ -1,0 +1,7 @@
+# quantika-cli's: your own .zshrc, then ZDOTDIR is yours again, so .zlogin and the shells you
+# start read your own files, and the git branch goes in your prompt. See .zshenv here.
+ZDOTDIR=$QUANTIKA_USER_ZDOTDIR
+[[ -r $ZDOTDIR/.zshrc ]] && source $ZDOTDIR/.zshrc
+[[ $ZDOTDIR == $HOME ]] && unset ZDOTDIR || export ZDOTDIR
+source $_quantika_zdotdir/branch.zsh
+unset QUANTIKA_USER_ZDOTDIR _quantika_zdotdir

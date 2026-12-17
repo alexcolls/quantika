@@ -13,6 +13,16 @@ quantika-engine.workspace = true
 quantika-exec.workspace = true
 quantika-strategies.workspace = true
 crossterm.workspace = true
+portable-pty.workspace = true
 ratatui.workspace = true
-serde_json.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sysinfo.workspace = true
+image.workspace = true
+ratatui-image.workspace = true
+resvg.workspace = true
 tokio.workspace = true
+tui-term.workspace = true
+unicode-width.workspace = true
+vt100.workspace = true

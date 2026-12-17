@@ -1,0 +1,324 @@
+---
+import Base from '../layouts/Base.astro';
+import logo from '../../../assets/brand/logo-dark.svg?url';
+import cube from '../../../assets/brand/icon.svg?url';
+import { GITHUB, INSTALL, facts } from '../lib/facts.ts';
+import { icon, type Icon } from '../lib/icons.ts';
+
+// The lab shows the engine's own metric names: each must still be one.
+const LAB_METRICS = ['total_return', 'cagr', 'volatility', 'sharpe', 'sortino', 'max_drawdown', 'calmar', 'trades', 'win_rate', 'exposure', 'fees', 'final_equity'];
+const missing = LAB_METRICS.filter((m) => !facts.metrics.includes(m));
+if (missing.length) throw new Error(`crates/engine/src/stats.rs no longer has ${missing.join(', ')}: update the lab in site/src/pages/index.astro and site/src/lib/lab.ts.`);
+
+/** The coding agents besides Claude Code, not counting the plain terminal. */
+const AGENTS = facts.agents.length - 2;
+const desc = 'Quantika: a local-first, low-latency engine for algorithmic and agentic trading, in Rust. One event loop for research, backtests, tick replay and live execution on Binance spot and USDⓈ-M, and OANDA.';
+
+/** The capabilities: [box title, icon, heading, text, ASCII art]. */
+const FEATURES: [string, Icon, string, string, string][] = [
+  ['latency', 'bolt', 'HFT-grade core', 'One event loop, memory-mapped data read zero-copy, fixed-point prices, nanosecond timestamps, and binaries built for the exact CPU they run on. 5.9 million events a second on a laptop.', `<b class="a">replay</b>     1,698 ms   <i>5.9 M ev/s</i>
+<b class="a">sma_cross</b>  3,058 ms   <i>3.3 M ev/s</i>
+<i>10,000,000 events · best of 3</i>
+<b class="g">✓</b> same result on every machine`],
+  ['mm', 'depth', 'Market making', 'Strategies see every quote and trade (<code>on_quote</code>, <code>on_trade</code>), rest limit orders, cancel and requote. The simulator queues your limit behind the size already showing, with order latency you choose.', `<b class="r">ask</b>  46,861.03   <i>0.42118</i>
+<b class="a">bid</b>  46,861.02   <i>3.11193</i> <b class="w">◀ you</b>
+<i>queue ahead</i>  1.02 → <b class="a">0.00</b>
+<b class="g">✓</b> filled at 46,861.02 · 1.8 s`],
+  ['ticks', 'ticks', 'Order book & tick data', 'Every live run records best bid, offer and trades in 56-byte records, one file per symbol per day. <code>backtest --ticks</code> replays them on your receive clock, with <code>--latency-ms</code>.', `<i>received ts kind price qty ask ask_qty</i>
+<b class="a">8B</b>   <b class="a">8B</b> <b class="a">8B</b>   <b class="a">8B</b>   <b class="a">8B</b>  <b class="a">8B</b>    <b class="a">8B</b>
+<i>~0.85 GB/day · BTCUSDT BBO</i>
+<b class="g">✓</b> a paper run and its replay match`],
+  ['research', 'sigma', 'Quant research', 'Fifteen metrics on every run, from CAGR, Sharpe and Sortino to max drawdown and its length, Calmar, profit factor, exposure and turnover. Every run, equity curve and fill is kept in a SQLite catalog.', `<i>sharpe</i>     0.63  <i>sortino</i>  0.91
+<i>max_dd</i>   11.07%  <i>calmar</i>   0.89
+<i>win_rate</i> 53.30%  <i>pf</i>       1.21
+<b class="g">✓</b> no look-ahead to opt out of`],
+  ['portfolio', 'layers', 'Portfolio management', 'Trade many instruments in one run: <code>target_weight</code> takes each position to a share of equity. One base currency, other currencies valued through FX rates; shorts and leverage when you allow them.', `<b class="a">SPY</b>      <i>target</i> 40%  <b class="g">●</b>
+<b class="a">QQQ</b>      <i>target</i> 30%  <b class="g">●</b>
+<b class="a">EURUSD</b>   <i>valued in USD</i>
+<i>--base USD --leverage 2 --short</i>`],
+  ['risk', 'shield', 'Risk limits', 'Every order is checked before any venue sees it: lot and tick rounding, no price yet, shorting, gross leverage, maximum order value, warm-up. A run trades within its budget, and once equity falls its drawdown limit below the best, it closes what it holds and stops.', `<b class="r">✗</b> Leverage   <i>2.4× &gt; --leverage 2</i>
+<b class="r">✗</b> Short      <i>--short is off</i>
+<b class="r">✗</b> WarmingUp  <i>indicators not ready</i>
+<b class="r">■</b> Halted     <i>1,000 below the best</i>
+<i>--budget 25000 --max-drawdown 1000</i>`],
+  ['execution', 'plug', 'Live execution', 'Binance spot and USDⓈ-M futures, testnet or mainnet, with Ed25519 keys; OANDA FX, metals and CFDs, practice or live; or paper. A run starts from the account’s balances and positions, fetches bars it missed, and reconciles after every reconnect.', `<b class="a">●</b> live zscore · binance:BTCUSDT
+<i>account</i>  synced from the venue
+<i>feed</i>     reconnected · 2 bars refilled
+<b class="g">✓</b> no fill counted twice`],
+  ['derivatives', 'options', 'Derivatives', 'Perpetual futures today: USDⓈ-M contracts with leverage and shorts, live and in backtests, through the same engine. Options chains, Greeks and volatility surfaces are next.', `<b class="a">binance-usdm:</b>BTCUSDT  <i>perp</i>
+<i>position</i>  <b class="r">-0.250</b> @ 46,902.10
+<i>--leverage</i> 3 <i>--short</i>
+<i>next:</i> options · greeks · vol surface`],
+  ['agents', 'sparkle', 'Agentic trading', `Claude Code and ${AGENTS} more coding agents work beside your charts: they write strategies, test them and run backtests. And the agent strategy has Claude trade through the engine itself, with every answer cached so its backtests stay deterministic.`, `<i>&gt;</i> write a zscore strategy…
+<b class="g">●</b> Wrote zscore.rs <b class="g">+71</b>
+<b class="g">●</b> Ran backtest #7 <i>sharpe 0.63</i>
+<i>&gt;</i> backtest agent --symbols SPY,QQQ`],
+];
+
+const EVENTS: [string, string, string][] = [
+  ['Bar', 'Replay, or the live feed when a bar closes', 'fills resting orders on it, marks, calls on_bar'],
+  ['Quote', 'The live feed, or recorded ticks', 'keeps the touch, fills orders it reaches, calls on_quote'],
+  ['Trade', 'The live feed, or recorded ticks', 'marks, works the queue, calls on_trade'],
+  ['Fill', 'The live venue', 'applies it to the portfolio, calls on_fill'],
+  ['Closed', 'The live venue', 'forgets the order: filled, cancelled or refused'],
+];
+const SKILL_NAMES: Record<string, string> = {
+  'ml4t-backtest-overfitting': 'backtest overfitting',
+  'ml4t-build-bars': 'tick, volume & dollar bars',
+  'ml4t-calendar-ops': 'trading calendars',
+  'ml4t-cost-model': 'cost & impact models',
+  'ml4t-deflated-sharpe': 'deflated Sharpe',
+  'ml4t-lookahead-bias': 'look-ahead bias',
+  'ml4t-position-sizing': 'position sizing',
+  'ml4t-risk-metrics': 'VaR, CVaR & tail risk',
+  'ml4t-run-backtest': 'event-driven backtests',
+  'ml4t-survivorship-bias': 'survivorship bias',
+  'ml4t-tearsheet': 'tearsheets',
+  'ml4t-validate-data': 'data validation',
+  'rust-low-latency': 'low-latency Rust',
+};
+const footer = facts.footer.join('|');
+---
+<Base title="Quantika — the low-latency engine for algorithmic and agentic trading" desc={desc} tab="home" book>
+<main id="main">
+<section class="hero">
+  <canvas class="field" id="field" aria-hidden="true"></canvas>
+  <div class="tape" id="tape" data-state="connecting" aria-hidden="true"><i class="dot"></i><span id="tape-src">CONNECTING TO BINANCE…</span><span>BID <b id="tape-bid">—</b></span><span>ASK <b id="tape-ask">—</b></span><span id="tape-bucket"></span></div>
+  <div class="cross" id="cross" hidden></div>
+  <div class="sky">
+    <p class="boot" aria-hidden="true"><span id="boot"></span><em class="cursor"></em></p>
+    <h1 class="title"><img src={logo} alt="Quantika" width="760" height="152"></h1>
+    <p class="lede">The low-latency engine for algorithmic and agentic trading.</p>
+    <p class="sub">Research, backtest, replay ticks and trade live through <b>one event loop</b>, in Rust, on your own machine. Market making, portfolios, derivatives and risk, with <b>Claude Code</b> and {AGENTS} more coding agents beside the charts. Behind this text: Binance’s BTCUSDT book, live.</p>
+  </div>
+  <div class="island" id="install">
+    <div class="code" data-lang="install · linux"><pre><code><span class="ps">$ </span>{INSTALL}</code></pre></div>
+    <p>Builds Quantika for this CPU from the latest release, with Rust if you need it. Run it again to update.</p>
+    <div class="ctas">
+      <a class="btn primary" href="/install/"><Fragment set:html={icon('download')} />Install</a>
+      <a class="btn" href="#tour"><Fragment set:html={icon('play')} />Take the tour</a>
+      <a class="btn" href="/docs/"><Fragment set:html={icon('book')} />Read the docs</a>
+    </div>
+    <ul class="trust">
+      <li><Fragment set:html={icon('scale')} />Apache-2.0</li>
+      <li><Fragment set:html={icon('cpu')} />Rust, built for your CPU</li>
+      <li><Fragment set:html={icon('disk')} />Local-first data</li>
+      <li><Fragment set:html={icon('eyeoff')} />No telemetry</li>
+      <li><Fragment set:html={icon('linux')} />Linux</li>
+    </ul>
+  </div>
+  <a class="scroll" href="#tour">scroll ↓</a>
+</section>
+
+<section class="block" id="tour">
+  <b class="ptitle"><span>01</span>tour</b>
+  <header class="head"><h2>From a chart<br>to a <em>live run</em>.</h2><p>One real flow, replayed: chart a market, have Claude write a strategy, backtest it, and run it live on paper. Three panes, one terminal; every key on screen is the real one.</p></header>
+  <div class="demo">
+    <div class="screen" id="screen" data-footer={footer}>
+      <div class="dp"><b class="dt">1 Explorer</b><div class="dtabs"></div><pre class="dbody"></pre></div>
+      <div class="dp"><b class="dt">2 Terminal</b><b class="dname">quantika</b><div class="dtabs"></div><pre class="dbody"></pre></div>
+      <div class="dp"><b class="dt">3 Monitor</b><div class="dtabs"></div><pre class="dbody"></pre></div>
+      <div class="dfoot"></div>
+      <div class="dpop" hidden></div>
+      <div class="dkey" aria-hidden="true"></div>
+    </div>
+  </div>
+  <div class="dctl">
+    <button class="play" id="play" aria-label="Pause">❚❚</button>
+    <ol class="chapters" id="chapters"></ol>
+    <p class="caption" id="caption" aria-live="polite"></p>
+  </div>
+</section>
+
+<section class="block" id="engine">
+  <b class="ptitle"><span>02</span>engine</b>
+  <header class="head"><h2>One loop.<br><em>Backtest = live.</em></h2><p>Everything a strategy sees is an event, handled one at a time by <code>Engine::on_event</code>. A backtest feeds it from a k-way merge of stored bars, a tick replay from recorded quotes and trades, a live run from the exchange. The strategy cannot tell, and neither can its results.</p></header>
+  <div class="split">
+    <pre class="diagram" data-reveal>            <b>core</b>            <i>fixed-point types, no I/O</i>
+           /    \
+        <b>data</b>    <b>engine</b>      <i>storage, feeds │ the loop</i>
+           \    /    \
+            <b>exec</b>    <b>strategies</b>
+               \    /
+                <b>cli</b>             <i>quantika-cli: TUI + commands</i>
+
+  <i>Replay ─┐</i>
+  <i>Ticks  ─┼─▶</i> <b>Engine::on_event</b> <i>─▶ Strategy ─▶ Ctx::submit</i>
+  <i>Feed   ─┘</i>                         <i>risk ─▶ SimVenue │ Binance</i></pre>
+    <table class="t" data-reveal>
+      <thead><tr><th>event</th><th>from</th><th>the engine</th></tr></thead>
+      <tbody>{EVENTS.map(([e, from, does]) => <tr><td>{e}</td><td>{from}</td><td>{does}</td></tr>)}</tbody>
+    </table>
+  </div>
+  <ul class="kpis">
+    <li data-reveal><b>5.9<small>M ev/s</small></b><span>bare replay, 10 M events</span></li>
+    <li data-reveal><b>3.3<small>M ev/s</small></b><span>sma_cross backtest, 100 instruments</span></li>
+    <li data-reveal><b>10⁻⁹</b><span><code>i64</code> prices and sizes, <code>i128</code> money: no float ever matched</span></li>
+    <li data-reveal><b>1<small>ns</small></b><span>timestamps, UTC; bars handed out only once closed</span></li>
+  </ul>
+  <p class="note"><code>quantika-cli bench</code>, best of three, on an Intel Core i5-11400H laptop. Run it on yours: it times a bare replay and an <code>sma_cross</code> backtest over random walks.</p>
+</section>
+
+<section class="block" id="desk">
+  <b class="ptitle"><span>03</span>microstructure</b>
+  <header class="head"><h2>Join the queue.<br><em>Live.</em></h2><p>BTCUSDT’s top of book, streaming. Place a simulated limit order and watch it wait the way Quantika’s simulator fills limits on ticks: it reaches the book after your latency, takes the touch if it crosses, else waits behind the size already showing; trades at its price eat the queue ahead, and it fills at its own price when its turn comes, or when the market trades or quotes through it.</p></header>
+  <div class="split">
+    <div class="ladder">
+      <b class="ptitle"><span>L2</span>BTCUSDT · binance spot</b>
+      <div class="lrow lhead"><span>price</span><span>size btc</span><span>notional $</span></div>
+      <div id="asks"></div>
+      <div class="spread" id="spread">waiting for the book…</div>
+      <div id="bids"></div>
+    </div>
+    <div class="desk">
+      <div class="ctl">
+        <button class="btn primary" id="join-bid">Join the bid</button>
+        <button class="btn" id="join-ask">Join the offer</button>
+        <button class="btn" id="cancel">Cancel</button>
+      </div>
+      <label>--latency-ms <output id="latency-out">50 ms</output><input id="latency" type="range" min="0" max="500" step="5" value="50"></label>
+      <div class="order"><b class="ptitle"><span>01</span>your order · 0.01 btc</b><div class="state" id="ostate"></div><dl id="ofacts"></dl><div class="qbar"><i id="qbar"></i></div></div>
+      <div><h3 class="lbl">prints <b>· aggTrade</b></h3><ul class="prints" id="prints"></ul></div>
+      <p class="note">The engine keeps only the best bid and offer, so it learns the size at a price once that price is the touch; here the whole book is on screen. Cancels ahead of you don’t move you up: only trades do, the conservative case.</p>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="lab">
+  <b class="ptitle"><span>04</span>research lab</b>
+  <header class="head"><h2>Prove it<br><em>isn’t luck.</em></h2><p><code>sma_cross</code>, as the engine runs it, on four years of a seeded random walk, in your browser: decisions on a close, fills on the next open, fees on both sides, and the engine’s own metric code, ported. Drag the knobs, then run 500 trials and see what selection does to a Sharpe ratio.</p></header>
+  <div class="lab">
+    <div class="knobs">
+      <label><span>drift μ <output id="o-mu"></output></span><input id="k-mu" type="range" min="-60" max="80" value="10"></label>
+      <label><span>volatility σ <output id="o-sigma"></output></span><input id="k-sigma" type="range" min="5" max="120" value="55"></label>
+      <label><span>fast <output id="o-fast"></output></span><input id="k-fast" type="range" min="2" max="100" value="20"></label>
+      <label><span>slow <output id="o-slow"></output></span><input id="k-slow" type="range" min="5" max="300" value="100"></label>
+      <label><span>--fee-bps <output id="o-fee"></output></span><input id="k-fee" type="range" min="0" max="30" step="0.5" value="10"></label>
+      <label><span>seed <output id="o-seed"></output></span><input id="k-seed" type="range" min="1" max="999" value="42"></label>
+      <button class="btn" id="k-reseed">new path</button>
+      <p class="note">Same thing on real data:</p>
+      <div class="code" data-lang="sh"><pre><code id="cmd"></code></pre></div>
+    </div>
+    <div class="plots">
+      <div class="plot"><b class="ptitle">price · fast · slow · long</b><span class="legend"><span style="color:#a8acb1"><i></i>close</span><span style="color:#5be9f5"><i></i>fast</span><span style="color:#51555c"><i></i>slow</span></span><canvas id="p-price" style="--h:190px"></canvas></div>
+      <div class="plot"><b class="ptitle">equity</b><span class="legend"><span style="color:#5be9f5"><i></i>sma_cross</span><span style="color:#51555c"><i></i>buy &amp; hold</span></span><canvas id="p-equity" style="--h:150px"></canvas></div>
+      <div class="plot"><b class="ptitle">drawdown</b><canvas id="p-dd" style="--h:90px"></canvas></div>
+      <div class="mtable" id="metrics"></div>
+      <p class="note">Gray beside each figure: buy and hold on the same path.</p>
+    </div>
+  </div>
+  <div class="mc">
+    <div class="plot"><b class="ptitle">500 trials · sharpe</b><canvas id="p-hist" style="--h:220px"></canvas></div>
+    <div>
+      <p>Pick 500 random <code>(fast, slow)</code> pairs, run each on this path, keep the best. Its Sharpe looks like skill. The <b>deflated Sharpe ratio</b> asks what the best of that many trials reaches with none, and a fresh path of the same process answers the rest.</p>
+      <button class="btn primary" id="mc">Run 500 trials</button>
+      <p id="mc-out" style="margin-top:1rem"></p>
+    </div>
+  </div>
+  <div class="formulas">
+    <figure><figcaption>sharpe · annualized</figcaption><math display="block"><mrow><mi>SR</mi><mo>=</mo><mfrac><mover><mi>r</mi><mo>‾</mo></mover><msub><mi>σ</mi><mi>r</mi></msub></mfrac><msqrt><msub><mi>N</mi><mi>y</mi></msub></msqrt></mrow></math></figure>
+    <figure><figcaption>sortino · downside deviation</figcaption><math display="block"><mrow><mfrac><mover><mi>r</mi><mo>‾</mo></mover><msqrt><mrow><mfrac><mn>1</mn><mi>n</mi></mfrac><mo>∑</mo><mi>min</mi><msup><mrow><mo>(</mo><msub><mi>r</mi><mi>t</mi></msub><mo>,</mo><mn>0</mn><mo>)</mo></mrow><mn>2</mn></msup></mrow></msqrt></mfrac><msqrt><msub><mi>N</mi><mi>y</mi></msub></msqrt></mrow></math></figure>
+    <figure><figcaption>max drawdown</figcaption><math display="block"><mrow><mi>MDD</mi><mo>=</mo><munder><mi>max</mi><mi>t</mi></munder><mrow><mo>(</mo><mn>1</mn><mo>−</mo><mfrac><msub><mi>E</mi><mi>t</mi></msub><mrow><msub><mi>max</mi><mrow><mi>s</mi><mo>≤</mo><mi>t</mi></mrow></msub><msub><mi>E</mi><mi>s</mi></msub></mrow></mfrac><mo>)</mo></mrow></mrow></math></figure>
+    <figure><figcaption>cagr · calmar</figcaption><math display="block"><mrow><mi>CAGR</mi><mo>=</mo><msup><mrow><mo>(</mo><mfrac><msub><mi>E</mi><mi>T</mi></msub><msub><mi>E</mi><mn>0</mn></msub></mfrac><mo>)</mo></mrow><mrow><mn>1</mn><mo>/</mo><mi>y</mi></mrow></msup><mo>−</mo><mn>1</mn><mo>,</mo><mspace width="1em"></mspace><mi>Calmar</mi><mo>=</mo><mfrac><mi>CAGR</mi><mi>MDD</mi></mfrac></mrow></math></figure>
+    <figure class="wide"><figcaption>deflated sharpe · expected max of N</figcaption><math display="block"><mrow><msub><mi>SR</mi><mn>0</mn></msub><mo>=</mo><msqrt><mi>V</mi></msqrt><mrow><mo>[</mo><mrow><mo>(</mo><mn>1</mn><mo>−</mo><mi>γ</mi><mo>)</mo></mrow><msup><mi>Φ</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup><mrow><mo>(</mo><mn>1</mn><mo>−</mo><mfrac><mn>1</mn><mi>N</mi></mfrac><mo>)</mo></mrow><mo>+</mo><mi>γ</mi><msup><mi>Φ</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup><mrow><mo>(</mo><mn>1</mn><mo>−</mo><mfrac><mn>1</mn><mrow><mi>N</mi><mi>e</mi></mrow></mfrac><mo>)</mo></mrow><mo>]</mo></mrow></mrow></math></figure>
+    <figure class="full"><figcaption>where</figcaption><p class="note" style="margin:0">r: daily returns of the equity curve · N<sub>y</sub>: returns per year · E: equity · V: variance of the trials’ Sharpe ratios · γ: Euler–Mascheroni · Φ⁻¹: the normal quantile.</p></figure>
+  </div>
+</section>
+
+<section class="block" id="features">
+  <b class="ptitle"><span>05</span>capabilities</b>
+  <header class="head"><h2>The whole desk,<br><em>in one binary.</em></h2><p>From the tick to the tearsheet: data, research, simulation, risk and execution share one set of types and one loop, so nothing is lost in translation between them.</p></header>
+  <div class="fgrid">
+    {FEATURES.map(([id, ic, title, text, art]) => (
+      <article class="feature" data-reveal><b class="ptitle">{id}</b><pre aria-hidden="true" set:html={art}></pre><h3><Fragment set:html={icon(ic)} />{title}</h3><p set:html={text}></p></article>
+    ))}
+  </div>
+</section>
+
+<section class="block" id="agents">
+  <b class="ptitle"><span>06</span>agents</b>
+  <header class="head"><h2>Your quants<br><em>never sleep.</em></h2><p>The Terminal pane runs coding agents in real terminals, side by side with your charts and runs: as many tabs as you like, each with its own agent and model. <code>Alt+T</code> opens one; press a key here to look one up.</p></header>
+  <div class="agents">
+    <div class="menu" role="group" aria-label="New tab: pick a program">
+      <b class="ptitle">New tab</b>
+      <ol>{facts.agents.map((a, i) => <li><button data-agent={i} class={i === 1 ? 'on' : undefined}><b>{a.key}</b>{a.label}</button></li>)}</ol>
+    </div>
+    <div class="agent" aria-live="polite">
+      {facts.agents.map((a, i) => (
+        <article data-panel={i} hidden={i !== 1}>
+          <h3><span>{a.key}</span>{a.label}</h3>
+          <dl><dt>runs</dt><dd><code>{a.program}</code></dd><dt>keys</dt><dd>Alt+T, then {a.key}</dd></dl>
+          <p>{i === 0 ? 'A plain shell in your project, next to your agents: cargo, make, quantika-cli.' : i === 1 ? 'The first tab of every project. The Claude popover sets the model and effort each new tab starts with. Quantika never sees your credentials.' : `If ${a.program} is missing, its tab offers its installer and runs it only if you say yes.`}</p>
+        </article>
+      ))}
+    </div>
+  </div>
+  <ul class="pillars">
+    <li data-reveal><b><Fragment set:html={icon('terminal')} />in your checkout</b>Strategies are Rust in <code>crates/strategies</code>, so agents edit, test and install them where they live.</li>
+    <li data-reveal><b><Fragment set:html={icon('chart')} />beside the charts</b>The Monitor shows the chart, the run and the live account while the agent works; nothing to copy between windows.</li>
+    <li data-reveal><b><Fragment set:html={icon('users')} />many sessions</b>Claude on one tab, Codex on another, a shell on a third, each in its own pty, resumed when you reopen the project.</li>
+    <li data-reveal><b><Fragment set:html={icon('sparkle')} />quant skills</b>The repo ships skills that teach agents the traps: overfitting, look-ahead, survivorship, costs.</li>
+  </ul>
+  <ul class="skills">{facts.skills.map((s) => <li title={s}>{SKILL_NAMES[s] ?? s}</li>)}</ul>
+</section>
+
+<section class="block" id="venues">
+  <b class="ptitle"><span>07</span>venues &amp; data</b>
+  <header class="head"><h2>Every market.<br><em>One symbol.</em></h2><p>A symbol names its venue: <code>SPY</code> is Yahoo’s, <code>binance:BTCUSDT</code> Binance spot, <code>binance-usdm:BTCUSDT</code> its perpetual, <code>oanda:EUR_USD</code> OANDA’s. History comes in with <code>quantika-cli fetch</code>; stocks, ETFs, indices, FX, futures and crypto, from 1-minute bars to weekly.</p></header>
+  <div class="venues">
+    {facts.venues.map((v) => (
+      <div class={`venue${v.here ? '' : ' planned'}`} data-reveal><span class="st">{v.here ? '● live' : '○ next'}</span><b>{v.name}</b>{v.prefix ? <code>{v.prefix}:SYMBOL</code> : v.here ? <code>SYMBOL</code> : null}<p>{v.does}</p></div>
+    ))}
+  </div>
+</section>
+
+<section class="block" id="disk">
+  <b class="ptitle"><span>08</span>on disk</b>
+  <header class="head"><h2>Your data.<br><em>Your disk.</em></h2><p>History, ticks and runs live under one folder, <code>$QUANTIKA_HOME</code>, in formats simple enough to read from anything. Bars are memory-mapped, so a backtest over a series in the page cache parses nothing.</p></header>
+  <h3 class="lbl">bar · <b>48 bytes</b> · after a 64-byte header, <code>QKBARS01</code></h3>
+  <div class="bytes"><div class="hot"><b>ts</b><span>i64 ns</span></div><div><b>open</b><span>i64 ·10⁻⁹</span></div><div><b>high</b><span>i64</span></div><div><b>low</b><span>i64</span></div><div><b>close</b><span>i64</span></div><div><b>volume</b><span>i64 ·10⁻⁹</span></div></div>
+  <h3 class="lbl">tick · <b>56 bytes</b> · after a 64-byte header, <code>QKTICK01</code></h3>
+  <div class="bytes"><div class="hot"><b>received</b><span>i64 ns, ours</span></div><div class="hot"><b>ts</b><span>i64 ns, venue</span></div><div><b>kind</b><span>1 quote · 2 trade</span></div><div><b>price</b><span>bid or trade</span></div><div><b>qty</b><span>its size</span></div><div><b>ask</b><span>0 for a trade</span></div><div><b>ask_qty</b><span>its size</span></div></div>
+  <pre class="diagram">$QUANTIKA_HOME/
+  <b>catalog.db</b>                         <i>SQLite: instruments, series, runs, fills, watchlist</i>
+  <b>bars/</b>&lt;interval&gt;/&lt;id&gt;.bin           <i>one memory-mapped file per instrument and interval</i>
+  <b>ticks/</b>&lt;venue&gt;/&lt;SYMBOL&gt;/&lt;date&gt;.bin  <i>what live runs received, one file per UTC day</i>
+  <b>live.sock</b>                          <i>the live run, as JSON lines, while one runs</i></pre>
+</section>
+
+<section class="finale">
+  <img src={cube} alt="" width="120" height="120">
+  <h2>Own your <em>edge</em>.</h2>
+  <p>Apache-2.0, built in the open, your data on your disk.</p>
+  <div class="ctas">
+    <a class="btn primary" href="/install/"><Fragment set:html={icon('download')} />Install</a>
+    <a class="btn" href="/docs/"><Fragment set:html={icon('book')} />Docs</a>
+    <a class="btn" href={GITHUB}><Fragment set:html={icon('github')} />GitHub ↗</a>
+  </div>
+</section>
+</main>
+</Base>
+
+<script>
+  import '../scripts/hero.ts';
+  import '../scripts/tour.ts';
+  import '../scripts/desk.ts';
+  import '../scripts/lab.ts';
+
+  // The agents' New tab menu: a click or its key picks one.
+  const menu = [...document.querySelectorAll<HTMLButtonElement>('.menu button')];
+  const panels = [...document.querySelectorAll<HTMLElement>('[data-panel]')];
+  const choose = (i: number) => {
+    if (!menu[i]) return;
+    menu.forEach((b, j) => b.classList.toggle('on', i === j));
+    panels.forEach((p, j) => (p.hidden = i !== j));
+  };
+  menu.forEach((b, i) => b.addEventListener('click', () => choose(i)));
+  let inView = false;
+  new IntersectionObserver(([e]) => (inView = e.isIntersecting), { threshold: 0.5 }).observe(document.querySelector('#agents')!);
+  document.addEventListener('keydown', (e) => {
+    if (!inView || e.ctrlKey || e.altKey || e.metaKey || e.target instanceof HTMLInputElement || !document.querySelector<HTMLElement>('#palette')!.hidden) return;
+    const i = menu.findIndex((b) => b.querySelector('b')!.textContent === e.key);
+    if (i >= 0) choose(i);
+  });
+</script>

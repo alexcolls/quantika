@@ -40,6 +40,14 @@ pub struct Portfolio {
     pub traded: f64,
     /// Each closing fill's realized PnL, in the base currency, before fees.
     pub trades: Vec<f64>,
+    /// Each closing fill's PnL after its share of the fees to open and close what it closed, as
+    /// a share of the equity when its position opened.
+    pub trade_returns: Vec<f64>,
+    /// Each instrument's equity when its position opened.
+    opened: Vec<f64>,
+    /// Each instrument's fees to open its position, in the base currency, that no trade has
+    /// paid yet.
+    entry_fees: Vec<f64>,
 }
 
 impl Portfolio {
@@ -91,6 +99,9 @@ impl Portfolio {
             fees: 0.0,
             traded: 0.0,
             trades: Vec::new(),
+            trade_returns: Vec::new(),
+            opened: vec![0.0; instruments.len()],
+            entry_fees: vec![0.0; instruments.len()],
         })
     }
 
@@ -141,7 +152,33 @@ impl Portfolio {
         }
     }
 
+    /// Takes `qty` of `id` at average price `avg` as held, as the venue says the account does:
+    /// no trade, and cash stays. Without `avg`, an unchanged position keeps its own, and
+    /// another takes the last price.
+    pub fn hold(&mut self, id: InstrumentId, qty: Qty, avg: Option<Price>) {
+        let i = id.index();
+        let old = self.positions[i];
+        self.value[self.currency_of[i]] += raw(self.last[i], qty - old.qty, self.multiplier[i]);
+        if old.qty.0.signum() != qty.0.signum() {
+            self.opened[i] = self.equity(); // ponytail: as held now; the venue doesn't say.
+            self.entry_fees[i] = 0.0;
+        }
+        let avg = match avg {
+            _ if qty.is_zero() => Price::ZERO,
+            Some(avg) => avg,
+            None if qty == old.qty => old.avg,
+            None => self.last[i],
+        };
+        self.positions[i] = Position { qty, avg, ..old };
+    }
+
+    /// Sets the cash in the base currency, as the venue says the account holds.
+    pub fn set_cash(&mut self, cash: Money) {
+        self.cash[0] = cash;
+    }
+
     pub fn apply(&mut self, fill: &Fill) {
+        let before = self.equity();
         let i = fill.inst.index();
         let (currency, multiplier) = (self.currency_of[i], self.multiplier[i]);
         let rate = self.rate[currency];
@@ -150,14 +187,19 @@ impl Portfolio {
         self.cash[currency] -= cost + fill.fee;
         // Held from here on at the last price, which marks move.
         self.value[currency] += raw(self.last[i], qty, multiplier);
-        self.fees += fill.fee.to_f64() * rate;
+        let fee = fill.fee.to_f64() * rate;
+        self.fees += fee;
         self.traded += cost.abs().to_f64() * rate;
 
         let position = &mut self.positions[i];
         let old = position.qty;
         let new = old + qty;
+        if old.0 == 0 {
+            self.opened[i] = before;
+        }
         if old.0 == 0 || old.0.signum() == qty.0.signum() {
             // Opening or adding: a new average.
+            self.entry_fees[i] += fee;
             let sum = position.avg.0 as i128 * old.0.abs() as i128
                 + fill.price.0 as i128 * qty.0.abs() as i128;
             position.avg = Price((sum / new.0.abs() as i128) as i64);
@@ -170,10 +212,18 @@ impl Portfolio {
             );
             position.realized += pnl;
             self.trades.push(pnl.to_f64() * rate);
+            // The closed part's share of what opened it, and of this fill's fee.
+            let entry = self.entry_fees[i] * closed as f64 / old.0.abs() as f64;
+            let closing = fee * closed as f64 / qty.0.abs() as f64;
+            self.entry_fees[i] -= entry;
+            let net = pnl.to_f64() * rate - entry - closing;
+            self.trade_returns.push(net / self.opened[i]);
             if new.is_zero() {
                 position.avg = Price::ZERO;
             } else if new.0.signum() != old.0.signum() {
                 position.avg = fill.price; // Flipped: the rest opened at this price.
+                self.opened[i] = before;
+                self.entry_fees[i] = fee - closing;
             }
         }
         position.qty = new;
@@ -229,6 +279,18 @@ mod tests {
         p.apply(&fill(0, Side::Sell, 110.0, 4.0, 1.0));
         p.apply(&fill(0, Side::Sell, 120.0, 6.0, 1.0));
         assert_eq!(p.trades, [40.0, 120.0]);
+        // Each pays its share of the buy's fee, 0.4 then 0.6, and all of its own.
+        let returns = [
+            (40.0 - 0.4 - 1.0) / 10_000.0,
+            (120.0 - 0.6 - 1.0) / 10_000.0,
+        ];
+        for (got, want) in p.trade_returns.iter().zip(returns) {
+            assert!(
+                (got - want).abs() < 1e-15,
+                "{:?}, of the 10,000 it opened at",
+                p.trade_returns
+            );
+        }
         assert_eq!(p.position(a).qty, Qty::ZERO);
         assert_eq!(p.position(a).realized.to_f64(), 160.0);
         assert_eq!(p.cash("USD").to_f64(), 10_157.0, "160 made, 3 in fees");
@@ -255,6 +317,70 @@ mod tests {
         );
         p.mark(es, Price::from_f64(99.0));
         assert_eq!(p.equity(), 10_250.0);
+        p.apply(&fill(0, Side::Sell, 99.0, 1.0, 0.0));
+        assert_eq!(
+            p.trade_returns,
+            [0.02, 50.0 / 10_200.0],
+            "the long opened at the flip, with 10,200"
+        );
+    }
+
+    #[test]
+    fn a_flip_splits_its_fee_between_the_trade_it_closes_and_the_one_it_opens() {
+        let mut p = usd(&[instrument("A", "USD", 1)]);
+        p.apply(&fill(0, Side::Buy, 100.0, 10.0, 2.0));
+        // 15 sold: 10 close the long, paying 2 of the fee, and 5 open a short with the other 1.
+        p.apply(&fill(0, Side::Sell, 110.0, 15.0, 3.0));
+        p.apply(&fill(0, Side::Buy, 100.0, 5.0, 1.0));
+        assert_eq!(p.trades, [100.0, 50.0]);
+        // The short opened on 9,998: 8,998 in cash and 10 held at the last price of 100.
+        assert_eq!(p.trade_returns, [96.0 / 10_000.0, 48.0 / 9_998.0]);
+    }
+
+    #[test]
+    fn held_positions_trade_from_the_equity_they_came_with() {
+        let mut p = usd(&[instrument("A", "USD", 1)]);
+        let a = InstrumentId(0);
+        p.mark(a, Price::from_f64(110.0));
+        // A buy whose fee no trade pays: the venue says it's gone.
+        p.apply(&fill(0, Side::Buy, 110.0, 1.0, 5.0));
+        p.hold(a, Qty::ZERO, None);
+        // As a venue's account comes: its cash, then its positions.
+        p.set_cash(Money::from_f64(550.0));
+        p.hold(a, Qty::from_f64(5.0), Some(Price::from_f64(90.0)));
+        p.hold(a, Qty::from_f64(6.0), Some(Price::from_f64(90.0)));
+        p.apply(&fill(0, Side::Sell, 110.0, 6.0, 0.0));
+        assert_eq!(
+            p.trade_returns,
+            [120.0 / 1_100.0],
+            "adding keeps when it opened"
+        );
+    }
+
+    #[test]
+    fn held_positions_come_from_the_venue_without_trading() {
+        let mut p = usd(&[instrument("A", "USD", 1)]);
+        let a = InstrumentId(0);
+        p.mark(a, Price::from_f64(110.0));
+        // A futures account: 5 bought at 90, with its wallet's cash less their cost.
+        p.hold(a, Qty::from_f64(5.0), Some(Price::from_f64(90.0)));
+        p.set_cash(Money::from_f64(1_000.0 - 450.0));
+        assert_eq!(
+            p.equity(),
+            1_100.0,
+            "1,000 in the wallet and 100 unrealized"
+        );
+        assert_eq!(p.position(a).avg, Price::from_f64(90.0));
+        assert_eq!((p.trades.len(), p.traded), (0, 0.0), "no trade");
+        // Spot says no price: the same quantity keeps the run's, another takes the last price.
+        p.hold(a, Qty::from_f64(5.0), None);
+        assert_eq!(p.position(a).avg, Price::from_f64(90.0));
+        p.hold(a, Qty::from_f64(-2.0), None);
+        assert_eq!(p.position(a).avg, Price::from_f64(110.0));
+        p.mark(a, Price::from_f64(100.0));
+        assert_eq!(p.equity(), 550.0 - 200.0, "short 2 marked at 100");
+        p.hold(a, Qty::ZERO, None);
+        assert_eq!((p.position(a).avg, p.equity()), (Price::ZERO, 550.0));
     }
 
     #[test]

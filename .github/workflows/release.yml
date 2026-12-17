@@ -1,0 +1,113 @@
+# Commit-driven releases. semantic-release reads the Conventional Commits since the last `v*` tag,
+# works out the next version, writes it into Cargo.toml and Cargo.lock, regenerates CHANGELOG.md,
+# commits that as `chore(release): vX.Y.Z [skip actions]`, tags it and creates a GitHub Release.
+#
+#   main  0.2.0         a `feat` or a breaking change is a minor while Quantika is 0.x,
+#                       anything else a patch (.releaserc.json)
+#   stg   0.2.0-rc.1    prereleases, if the dev → stg → main path is used
+#   dev   0.2.0-dev.1
+#
+# ci.yml calls this after every lane passed on a push, so nothing is released from a red commit,
+# and the YAML that runs is the copy that commit carries. A manual run releases the branch it is
+# started on, for when a release failed after its checks passed.
+#
+# The release commit is pushed with GITHUB_TOKEN, which starts no workflow, so a release never
+# releases itself in a loop; `[skip actions]` is the belt to those braces.
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: The branch that just passed ci
+        required: true
+        type: string
+      sha:
+        description: The commit ci tested
+        required: true
+        type: string
+  workflow_dispatch:
+
+# semantic-release pushes the release commit and the tag, and opens an issue if it fails.
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+# Never two releases on one branch at once, and never one cancelled mid-tag.
+concurrency:
+  group: release-${{ inputs.branch || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: semantic-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BRANCH: ${{ inputs.branch || github.ref_name }}
+      # Empty on a manual run: there is no tested commit to compare against.
+      TESTED_SHA: ${{ inputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The branch, not the tested commit: semantic-release commits onto it. The next step
+          # refuses to release if the two have drifted apart.
+          ref: ${{ env.BRANCH }}
+          # Every commit and tag: versions are derived from them.
+          fetch-depth: 0
+
+      # A push that landed while ci ran has a run of its own, which releases it.
+      - name: Refuse to release an untested tip
+        run: |
+          set -euo pipefail
+          tip="$(git rev-parse HEAD)"
+          if [ -n "$TESTED_SHA" ] && [ "$tip" != "$TESTED_SHA" ]; then
+            echo "::notice::$BRANCH is at $tip, ahead of the tested $TESTED_SHA: its own run will release."
+            echo 'skip=true' >> "$GITHUB_ENV"
+          fi
+
+      # Without a `v*` tag semantic-release would call the next release the first, 1.0.0. The
+      # history before this automation is 0.1.0, as CHANGELOG.md's first section says: 739d2d9
+      # is the last commit of it. Once the tag exists this step does nothing.
+      - name: Ensure the 0.1.0 baseline exists
+        if: env.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "$(git tag --list 'v*')" ]; then
+            git tag v0.1.0 739d2d968a264effaefea23af115a4e48e694d86
+            git push origin v0.1.0
+          fi
+
+      - if: env.skip != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # .releaserc.json's prepareCmd runs `cargo update --workspace` after the version bump.
+      - if: env.skip != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      # Pinned to the majors .releaserc.json was checked against. The tag it created is read back
+      # as the difference between the tag list before and after: semantic-release has no output.
+      - name: semantic-release
+        if: env.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git tag | sort > "$RUNNER_TEMP/tags-before"
+          npx --yes \
+            -p semantic-release@25 \
+            -p @semantic-release/changelog@7 \
+            -p @semantic-release/exec@7 \
+            -p @semantic-release/git@11 \
+            -p conventional-changelog-conventionalcommits@9 \
+            semantic-release
+          git tag | sort > "$RUNNER_TEMP/tags-after"
+          tag="$(comm -13 "$RUNNER_TEMP/tags-before" "$RUNNER_TEMP/tags-after")"
+          {
+            echo '### Release'
+            echo ''
+            echo "${tag:-No releasable changes.}"
+          } >> "$GITHUB_STEP_SUMMARY"

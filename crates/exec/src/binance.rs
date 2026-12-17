@@ -3,13 +3,19 @@
 //! of them comes back from the account's user data stream as [`Event::Fill`] and
 //! [`Event::Closed`]. The testnet unless mainnet is asked for.
 //!
-//! ponytail: a run starts flat on its own cash and follows only its own orders, and an update
-//! lost while reconnecting isn't recovered. Read the account's balances, positions and open
-//! orders on start and on reconnect when runs need to pick up where they left off.
+//! A run takes the account as it is: as it starts, and after every reconnect, it reads the
+//! account's cash and positions in what it trades, and asks after its orders, holding order
+//! updates back meanwhile. The engine takes all that at once as [`Event::Account`], then the
+//! updates the account didn't have yet. Money moved in or out of the account meanwhile comes as
+//! [`Event::Transfer`], so the run's limits count only its trading.
+//!
+//! ponytail: money moved while the connection is down, or coins moved in or out, show in the
+//! next reading of the account as the run's gain or loss. Read the account's transfer history
+//! on reconnect if accounts are funded while runs trade.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -22,14 +28,36 @@ use quantika_core::{
     Event, Fill, Instrument, Money, Order, OrderId, OrderKind, Price, Qty, Side, Ts, notional,
 };
 use quantika_data::binance::{MS, Market};
+use quantika_data::note;
 use quantika_data::ws::{self, Message, Socket};
-use quantika_engine::Venue;
+use quantika_engine::{Account, Venue};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
 use tokio::task::JoinHandle;
 
+use crate::reconcile::{Reconciling, Shared, lock};
+
 const KEY_VAR: &str = "QUANTIKA_BINANCE_KEY";
 const SECRET_VAR: &str = "QUANTIKA_BINANCE_SECRET_FILE";
+/// The statuses of an order that has left the book.
+const DONE: [&str; 5] = [
+    "FILLED",
+    "CANCELED",
+    "EXPIRED",
+    "EXPIRED_IN_MATCH",
+    "REJECTED",
+];
+/// Binance's error code for an order it doesn't know.
+const NO_SUCH_ORDER: i64 = -2013;
+/// The reasons for a futures balance change that are money moved in or out, not trading.
+const TRANSFERS: [&str; 6] = [
+    "DEPOSIT",
+    "WITHDRAW",
+    "WITHDRAW_REJECT",
+    "ADMIN_DEPOSIT",
+    "ADMIN_WITHDRAW",
+    "ASSET_TRANSFER",
+];
 
 fn api_url(market: Market, mainnet: bool) -> &'static str {
     match (market, mainnet) {
@@ -99,12 +127,19 @@ pub struct Binance {
     tag: String,
     /// Binance's clock less ours, in milliseconds, as the logon found it.
     offset: Arc<AtomicI64>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+/// The client order id this run (`tag`) gives order `order`.
+fn client_id(tag: &str, order: OrderId) -> String {
+    format!("{tag}-{}", order.0)
 }
 
 impl Binance {
     /// Connects to `market`'s WebSocket API, logs on with `keys`, and sends what becomes of
     /// the orders of `instruments`, as the engine numbers them, into `events`. Returns once
-    /// logged on; after that it reconnects by itself.
+    /// logged on and the account is read, so [`Event::Account`] comes first in `events`; after
+    /// that it reconnects by itself.
     pub fn connect(
         market: Market,
         mainnet: bool,
@@ -116,6 +151,10 @@ impl Binance {
         let (ready, started) = mpsc::sync_channel(1);
         let tag = format!("qk{}", now() / MS);
         let offset = Arc::new(AtomicI64::new(0));
+        let shared = Arc::new(Mutex::new(Shared {
+            ready: Some(ready),
+            ..Shared::default()
+        }));
         let session = Session {
             market,
             mainnet,
@@ -125,19 +164,21 @@ impl Binance {
             events,
             offset: Arc::clone(&offset),
             requests: requests.downgrade(),
+            shared: Arc::clone(&shared),
         };
         thread::spawn(move || match ws::runtime() {
-            Ok(runtime) => runtime.block_on(session.run(outbox, ready)),
-            Err(err) => drop(ready.send(Err(err))),
+            Ok(runtime) => runtime.block_on(session.run(outbox)),
+            Err(err) => session.fail(err),
         });
         started
             .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| "Binance didn't answer the logon in 30 seconds".to_owned())??;
+            .map_err(|_| "Binance didn't log on and give the account in 30 seconds".to_owned())??;
         Ok(Binance {
             market,
             requests,
             tag,
             offset,
+            shared,
         })
     }
 
@@ -146,7 +187,7 @@ impl Binance {
     }
 
     fn client_id(&self, order: OrderId) -> String {
-        format!("{}-{}", self.tag, order.0)
+        client_id(&self.tag, order)
     }
 
     fn place(&self, order: &Order, instrument: &Instrument) -> String {
@@ -196,11 +237,18 @@ impl Binance {
 // A closed channel means the connection's thread has ended, which it says itself.
 impl Venue for Binance {
     fn submit(&mut self, order: &Order, instrument: &Instrument) {
+        lock(&self.shared)
+            .open
+            .insert(order.id, instrument.symbol.clone());
         let _ = self.requests.send(self.place(order, instrument));
     }
 
     fn cancel(&mut self, order: &Order, instrument: &Instrument) {
         let _ = self.requests.send(self.cancel_request(order, instrument));
+    }
+
+    fn account(&mut self) -> Option<Account> {
+        lock(&self.shared).accounts.pop_front()
     }
 }
 
@@ -213,42 +261,41 @@ struct Session {
     instruments: Vec<Instrument>,
     events: Sender<Event>,
     offset: Arc<AtomicI64>,
-    /// For the futures user data stream to ask for a new key. Weak, so the session ends when
-    /// the engine lets go of [`Binance`].
+    /// For the futures user data stream to ask for a new key and read the account. Weak, so
+    /// the session ends when the engine lets go of [`Binance`].
     requests: WeakUnboundedSender<String>,
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl Session {
-    async fn run(
-        self,
-        mut outbox: UnboundedReceiver<String>,
-        ready: SyncSender<Result<(), String>>,
-    ) {
+    async fn run(self, mut outbox: UnboundedReceiver<String>) {
         let session = Arc::new(self);
-        let mut ready = Some(ready);
-        let mut private = None;
+        let (mut first, mut private) = (true, None);
         loop {
             match session.open().await {
                 Ok(socket) => {
-                    match ready.take() {
-                        Some(ready) => drop(ready.send(Ok(()))),
-                        None => eprintln!("binance: reconnected"),
+                    if !std::mem::take(&mut first) {
+                        note("binance: reconnected".into());
                     }
                     if !session.serve(socket, &mut outbox, &mut private).await {
                         return; // The engine is done with it.
                     }
                 }
-                Err(err) => match ready.take() {
-                    Some(ready) => return drop(ready.send(Err(err))),
-                    None => eprintln!("binance: {err}"),
-                },
+                Err(err) if lock(&session.shared).ready.is_some() => return session.fail(err),
+                Err(err) => note(format!("binance: {err}")),
             }
-            eprintln!("binance: reconnecting");
+            note("binance: reconnecting".into());
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
-    /// Connects, logs on, and asks for the account's order updates.
+    /// Tells [`Binance::connect`] why it failed, while it waits.
+    fn fail(&self, why: String) {
+        lock(&self.shared).fail(why);
+    }
+
+    /// Connects, logs on, and asks for the account's order updates; on spot, whose updates come
+    /// on this connection, then reads the account.
     async fn open(&self) -> Result<Socket, String> {
         let fail = |err: &dyn std::fmt::Display| format!("Binance: {err}");
         let url = api_url(self.market, self.mainnet);
@@ -271,14 +318,21 @@ impl Session {
         if let Some(server) = answer["result"]["serverTime"].as_i64() {
             self.offset.store(server - now() / MS, Ordering::Relaxed);
         }
-        let updates = match self.market {
-            Market::Spot => json!({"id": "subscribe", "method": "userDataStream.subscribe"}),
-            Market::UsdM => self.listen(),
-        };
-        socket
-            .send(Message::text(updates.to_string()))
-            .await
-            .map_err(|err| fail(&err))?;
+        let mut requests = vec![
+            match self.market {
+                Market::Spot => json!({"id": "subscribe", "method": "userDataStream.subscribe"}),
+                Market::UsdM => self.listen(),
+            }
+            .to_string(),
+        ];
+        // Futures' updates come on a stream of their own, which reads the account once open.
+        if self.market == Market::Spot {
+            requests.extend(self.reconcile());
+        }
+        for request in requests {
+            let sent = socket.send(Message::text(request)).await;
+            sent.map_err(|err| fail(&err))?;
+        }
         Ok(socket)
     }
 
@@ -313,7 +367,7 @@ impl Session {
                     Some(Ok(Message::Text(text))) => self.answer(&text, private),
                     Some(Ok(_)) => {} // Pings, which tungstenite answers.
                     Some(Err(err)) => {
-                        eprintln!("binance: {err}");
+                        note(format!("binance: {err}"));
                         return true;
                     }
                     None => return true,
@@ -337,6 +391,9 @@ impl Session {
             return self.report(&message["event"]); // Spot's user data.
         }
         let id = message["id"].as_str().unwrap_or("");
+        if self.reconciled(id, &message) {
+            return;
+        }
         if message["status"] != 200 {
             let why = message["error"]["msg"]
                 .as_str()
@@ -355,17 +412,94 @@ impl Session {
     fn refused(&self, id: &str, why: &str) {
         match order_of(&self.tag, id) {
             Some(order) => {
-                eprintln!("binance: order {} refused: {why}", order.0);
-                let _ = self.events.send(Event::Closed { order, ts: now() });
+                note(format!("binance: order {} refused: {why}", order.0));
+                self.emit([Event::Closed { order, ts: now() }]);
             }
-            None => eprintln!("binance: {id}: {why}"),
+            None => note(format!("binance: {id}: {why}")),
         }
     }
 
     fn report(&self, update: &Value) {
-        for event in updates(update, &self.tag, &self.instruments) {
-            let _ = self.events.send(event);
+        let quote = self.instruments.first().map_or("", |i| i.currency.as_str());
+        let transfer = transfer(update, quote);
+        self.emit(
+            updates(update, &self.tag, &self.instruments)
+                .into_iter()
+                .chain(transfer),
+        );
+    }
+
+    /// Sends `events` to the engine, or holds them back while the account is being read.
+    fn emit(&self, events: impl IntoIterator<Item = Event>) {
+        lock(&self.shared).emit(&self.events, events);
+    }
+
+    /// Starts reading the account: its cash and positions, and what became of this run's open
+    /// orders. Order updates are held back until it's done. Returns the requests, to go out
+    /// after any already queued, so they're about the orders those place.
+    fn reconcile(&self) -> Vec<String> {
+        let mut shared = lock(&self.shared);
+        shared.started += 1;
+        let (n, timestamp) = (
+            shared.started,
+            now() / MS + self.offset.load(Ordering::Relaxed),
+        );
+        let mut requests = Vec::new();
+        let mut ask = |what: String, method: &str, mut params: Value| {
+            params["timestamp"] = timestamp.into();
+            let id = format!("sync{n}-{what}");
+            requests.push(json!({"id": id, "method": method, "params": params}).to_string());
+            what
+        };
+        let mut waiting = match self.market {
+            Market::Spot => vec![ask(
+                "account".into(),
+                "account.status",
+                json!({"omitZeroBalances": true}),
+            )],
+            Market::UsdM => vec![
+                ask("balance".into(), "v2/account.balance", json!({})),
+                ask("positions".into(), "v2/account.position", json!({})),
+            ],
+        };
+        for (order, symbol) in &shared.open {
+            let client = client_id(&self.tag, *order);
+            let params = json!({"symbol": symbol, "origClientOrderId": client});
+            waiting.push(ask(format!("status-{client}"), "order.status", params));
         }
+        let earlier = shared.reconciling.take();
+        let reading = Reconciling::new(waiting, self.instruments.len(), earlier);
+        shared.reconciling = Some(reading);
+        requests
+    }
+
+    /// Takes `message`, the answer to request `id`, if the reconciliation under way waits for
+    /// it, and finishes the reconciliation with the last.
+    fn reconciled(&self, id: &str, message: &Value) -> bool {
+        let mut shared = lock(&self.shared);
+        let prefix = format!("sync{}-", shared.started);
+        let (Some(what), Some(reconciling)) = (id.strip_prefix(&prefix), &mut shared.reconciling)
+        else {
+            return false;
+        };
+        if !reconciling.answered(what) {
+            return false;
+        }
+        let ok = message["status"] == 200;
+        let taken = match what.strip_prefix("status-") {
+            Some(client) => {
+                let order = order_of(&self.tag, client);
+                reconciling.order_status(order, ok, message);
+                Ok(())
+            }
+            None if ok => reconciling.take(what, &message["result"], &self.instruments),
+            None => Err(message["error"]["msg"]
+                .as_str()
+                .unwrap_or("no reason given")
+                .to_owned()),
+        };
+        shared.settle("binance", taken, &self.events, &self.instruments);
+        true
     }
 
     /// Futures' user data stream, on a connection of its own, until its key expires.
@@ -374,18 +508,25 @@ impl Session {
         loop {
             match ws::connect(&url).await {
                 Ok(mut socket) => {
+                    // Updates come from here on: what was missed before is in the account.
+                    if let Some(requests) = self.requests.upgrade() {
+                        for request in self.reconcile() {
+                            let _ = requests.send(request);
+                        }
+                    }
                     while let Some(message) = socket.next().await {
                         let text = match message {
                             Ok(Message::Text(text)) => text,
                             Ok(_) => continue,
                             Err(err) => {
-                                eprintln!("binance user data: {err}");
+                                note(format!("binance user data: {err}"));
                                 break;
                             }
                         };
                         let update: Value = serde_json::from_str(&text).unwrap_or_default();
                         match update["e"].as_str() {
                             Some("ORDER_TRADE_UPDATE") => self.report(&update["o"]),
+                            Some("ACCOUNT_UPDATE") => self.report(&update),
                             Some("listenKeyExpired") => {
                                 if let Some(requests) = self.requests.upgrade() {
                                     let _ = requests.send(self.listen().to_string());
@@ -396,11 +537,106 @@ impl Session {
                         }
                     }
                 }
-                Err(err) => eprintln!("binance user data: {err}"),
+                Err(err) => note(format!("binance user data: {err}")),
             }
-            eprintln!("binance user data: reconnecting");
+            note("binance user data: reconnecting".into());
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+}
+
+impl Reconciling {
+    /// Takes the `result` of request `what`: spot's account, or futures' balances or positions.
+    /// The run's instruments are all priced in one currency.
+    fn take(
+        &mut self,
+        what: &str,
+        result: &Value,
+        instruments: &[Instrument],
+    ) -> Result<(), String> {
+        let number = |value: &Value| value.as_str().and_then(|s| s.parse::<f64>().ok());
+        let quote = instruments.first().map_or("", |i| i.currency.as_str());
+        let seen = |ms: &Value| ms.as_i64().map_or(0, |ms| ms * MS);
+        match what {
+            "account" => {
+                let balances = result["balances"].as_array().ok_or("no balances")?;
+                let total = |asset: &str| {
+                    let found = balances.iter().find(|b| b["asset"] == asset);
+                    found.map_or(0.0, |b| {
+                        number(&b["free"]).unwrap_or(0.0) + number(&b["locked"]).unwrap_or(0.0)
+                    })
+                };
+                self.wallet = total(quote);
+                for (held, instrument) in self.held.iter_mut().zip(instruments) {
+                    let base = instrument.symbol.strip_suffix(quote).unwrap_or_default();
+                    *held = (total(base), None);
+                }
+                self.as_of = self.as_of.max(seen(&result["updateTime"]));
+            }
+            "balance" => {
+                let all = result.as_array().ok_or("no balances")?;
+                if let Some(balance) = all.iter().find(|b| b["asset"] == quote) {
+                    self.wallet = number(&balance["balance"]).ok_or("a balance without one")?;
+                    self.as_of = self.as_of.max(seen(&balance["updateTime"]));
+                }
+            }
+            "positions" => {
+                for position in result.as_array().ok_or("no positions")? {
+                    let Some(i) = instruments
+                        .iter()
+                        .position(|i| position["symbol"] == i.symbol.as_str())
+                    else {
+                        continue; // Not this run's.
+                    };
+                    let qty = number(&position["positionAmt"]).unwrap_or(0.0);
+                    if position["positionSide"] != "BOTH" {
+                        if qty != 0.0 {
+                            return Err(format!(
+                                "{} is held in hedge mode, which runs don't trade: switch the \
+                                 account to one-way mode",
+                                instruments[i].symbol
+                            ));
+                        }
+                        continue;
+                    }
+                    let entry = number(&position["entryPrice"]);
+                    if qty != 0.0 && entry.is_none() {
+                        return Err(format!("no entry price for {}", instruments[i].symbol));
+                    }
+                    self.held[i] = (qty, entry);
+                    self.as_of = self.as_of.max(seen(&position["updateTime"]));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Takes what an order status request says of `order`: what is left of it, which is
+    /// nothing if it left the book, or if Binance doesn't know it, as when the connection
+    /// dropped before the order reached it.
+    fn order_status(&mut self, order: Option<OrderId>, ok: bool, message: &Value) {
+        let Some(order) = order else {
+            return;
+        };
+        let result = &message["result"];
+        let qty = |field: &str| Some(Qty::from_f64(result[field].as_str()?.parse().ok()?));
+        let left = match ok {
+            true if DONE.iter().any(|status| result["status"] == *status) => Qty::ZERO,
+            true => match (qty("origQty"), qty("executedQty")) {
+                (Some(ordered), Some(filled)) => ordered - filled,
+                _ => return, // The engine's own count stands.
+            },
+            false if message["error"]["code"] == NO_SUCH_ORDER => Qty::ZERO,
+            false => {
+                let why = message["error"]["msg"]
+                    .as_str()
+                    .unwrap_or("no reason given");
+                return note(format!("binance: order {}'s status: {why}", order.0));
+            }
+        };
+        let changed = result["updateTime"].as_i64().map_or(0, |ms| ms * MS);
+        self.left.push((order, left, Some(changed)));
     }
 }
 
@@ -433,17 +669,29 @@ fn updates(update: &Value, tag: &str, instruments: &[Instrument]) -> Vec<Event> 
     {
         events.push(Event::Fill(fill));
     }
-    let done = [
-        "FILLED",
-        "CANCELED",
-        "EXPIRED",
-        "EXPIRED_IN_MATCH",
-        "REJECTED",
-    ];
-    if done.iter().any(|status| update["X"] == *status) {
+    if DONE.iter().any(|status| update["X"] == *status) {
         events.push(Event::Closed { order, ts });
     }
     events
+}
+
+/// The money a balance update moved into the account, in `quote`, if it came from outside the
+/// run: spot's balanceUpdate, for deposits, withdrawals and transfers between wallets, or
+/// futures' ACCOUNT_UPDATE for one of [`TRANSFERS`], whose `bc` leaves trading out.
+fn transfer(update: &Value, quote: &str) -> Option<Event> {
+    let number = |value: &Value| value.as_str()?.parse::<f64>().ok();
+    let amount = match update["e"].as_str()? {
+        "balanceUpdate" if update["a"] == quote => number(&update["d"])?,
+        "ACCOUNT_UPDATE" if TRANSFERS.iter().any(|m| update["a"]["m"] == *m) => {
+            let balances = update["a"]["B"].as_array()?;
+            number(&balances.iter().find(|b| b["a"] == quote)?["bc"])?
+        }
+        _ => return None,
+    };
+    Some(Event::Transfer {
+        ts: update["T"].as_i64()? * MS,
+        amount: Money::from_f64(amount),
+    })
 }
 
 /// A trade's fill, with its fee in the instrument's currency. When Binance took the fee in the
@@ -466,7 +714,9 @@ fn fill(update: &Value, order: OrderId, instrument: &Instrument, ts: Ts) -> Opti
         qty -= commission;
         notional(price, commission, 1)
     } else {
-        eprintln!("binance: a fee of {commission} {asset} isn't counted");
+        note(format!(
+            "binance: a fee of {commission} {asset} isn't counted"
+        ));
         Money::ZERO
     };
     Some(Fill {
@@ -530,6 +780,7 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
             requests: requests.clone(),
             tag: "qk7".into(),
             offset: Arc::new(AtomicI64::new(0)),
+            shared: Arc::default(),
         };
         let order = Order {
             id: OrderId(12),
@@ -573,6 +824,225 @@ MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
         assert_eq!(order_of("qk7", "qk7-12"), Some(OrderId(12)));
         assert_eq!(order_of("qk7", "qk8-12"), None, "another run's");
         assert_eq!(order_of("qk7", "web_abc"), None, "placed by hand");
+    }
+
+    /// A session on `market`, the events it sends, and what it tells `connect`.
+    fn session(
+        market: Market,
+    ) -> (
+        Arc<Session>,
+        mpsc::Receiver<Event>,
+        mpsc::Receiver<Result<(), String>>,
+    ) {
+        let (events, received) = mpsc::channel();
+        let (ready, started) = mpsc::sync_channel(1);
+        let (requests, _) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let session = Session {
+            market,
+            mainnet: false,
+            keys: Keys::new("key".into(), PEM).unwrap(),
+            tag: "qk7".into(),
+            instruments: vec![Instrument {
+                id: InstrumentId(0),
+                ..btc()
+            }],
+            events,
+            offset: Arc::new(AtomicI64::new(0)),
+            requests: requests.downgrade(),
+            shared: Arc::new(Mutex::new(Shared {
+                ready: Some(ready),
+                ..Shared::default()
+            })),
+        };
+        (Arc::new(session), received, started)
+    }
+
+    #[test]
+    fn a_run_takes_the_spot_account_and_the_updates_it_lacks() {
+        let (session, events, started) = session(Market::Spot);
+        lock(&session.shared)
+            .open
+            .insert(OrderId(3), "BTCUSDT".into());
+        let requests: Vec<Value> = (session.reconcile().iter())
+            .map(|request| serde_json::from_str(request).unwrap())
+            .collect();
+        assert_eq!(
+            (&requests[0]["id"], &requests[0]["method"]),
+            (&json!("sync1-account"), &json!("account.status"))
+        );
+        assert_eq!(requests[0]["params"]["omitZeroBalances"], true);
+        assert_eq!(
+            (
+                &requests[1]["id"],
+                &requests[1]["params"]["origClientOrderId"]
+            ),
+            (&json!("sync1-status-qk7-3"), &json!("qk7-3"))
+        );
+
+        // Two fills come while it reads: the account has the first, not the second.
+        let fill = |ms: i64| {
+            json!({"e":"executionReport","s":"BTCUSDT","c":"qk7-3","C":"","S":"BUY","x":"TRADE",
+                "X":"PARTIALLY_FILLED","l":"0.1","L":"50000","n":"0","N":"USDT","T":ms})
+        };
+        session.report(&fill(1_000));
+        session.report(&fill(3_000));
+        assert!(events.try_recv().is_err(), "held back");
+
+        let answer = |message: Value| session.answer(&message.to_string(), &mut None);
+        answer(json!({"id":"sync0-account","status":200,"result":{}})); // An earlier one's.
+        answer(
+            json!({"id":"sync1-account","status":200,"result":{"updateTime":2_000,
+            "balances":[{"asset":"BTC","free":"0.25","locked":"0"},
+                {"asset":"USDT","free":"1000.5","locked":"500"}]}}),
+        );
+        assert!(events.try_recv().is_err(), "still asking after order 3");
+        answer(json!({"id":"sync1-status-qk7-3","status":400,
+            "error":{"code":-2013,"msg":"Order does not exist."}}));
+
+        let sent: Vec<Event> = events.try_iter().collect();
+        let [Event::Account { .. }, Event::Fill(late)] = sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(late.ts, 3_000 * MS);
+        let shared = lock(&session.shared);
+        assert_eq!(
+            shared.accounts.front(),
+            Some(&Account {
+                cash: Money::from_f64(1_500.5),
+                held: vec![(InstrumentId(0), Qty::from_f64(0.25), None)],
+                orders: vec![(OrderId(3), Qty::ZERO)],
+            })
+        );
+        assert!(shared.open.is_empty() && shared.reconciling.is_none());
+        assert_eq!(started.try_recv(), Ok(Ok(())));
+    }
+
+    #[test]
+    fn orders_filled_while_away_and_money_moved_meanwhile_count_once() {
+        let (session, events, _) = session(Market::Spot);
+        for order in [3, 5] {
+            lock(&session.shared)
+                .open
+                .insert(OrderId(order), "BTCUSDT".into());
+        }
+        session.reconcile();
+        // While it reads: a fill of 3 after the account's last change, but in 3's status; one
+        // of 5 in the account, but after 5's status was read; and money moved, before the
+        // account's last change and after.
+        let fill = |order: u64, qty: &str, ms: i64| {
+            json!({"e":"executionReport","s":"BTCUSDT","c":format!("qk7-{order}"),"C":"",
+                "S":"BUY","x":"TRADE","X":"PARTIALLY_FILLED","l":qty,"L":"50000","n":"0",
+                "N":"USDT","T":ms})
+        };
+        session.report(&fill(3, "0.1", 2_500));
+        session.report(&fill(5, "0.2", 1_500));
+        let moved = |d: &str, ms: i64| json!({"e":"balanceUpdate","a":"USDT","d":d,"T":ms});
+        session.report(&moved("-100", 1_800));
+        session.report(&moved("50", 2_600));
+        session.report(&json!({"e":"balanceUpdate","a":"BTC","d":"1","T":1_900}));
+
+        let answer = |message: Value| session.answer(&message.to_string(), &mut None);
+        answer(
+            json!({"id":"sync1-account","status":200,"result":{"updateTime":2_000,
+            "balances":[{"asset":"USDT","free":"900","locked":"0"}]}}),
+        );
+        let status = |order: u64, filled: &str, ms: i64| {
+            json!({"id":format!("sync1-status-qk7-{order}"),"status":200,"result":{
+                "status":"PARTIALLY_FILLED","origQty":"1.00000000","executedQty":filled,
+                "updateTime":ms}})
+        };
+        answer(status(3, "0.40000000", 3_000));
+        answer(status(5, "0.00000000", 1_000));
+
+        let sent: Vec<Event> = events.try_iter().collect();
+        let moved_in = |amount: f64, ms: i64| Event::Transfer {
+            ts: ms * MS,
+            amount: Money::from_f64(amount),
+        };
+        let [first, Event::Account { .. }, Event::Fill(late), last] = sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(
+            (first, late.order, last),
+            (moved_in(-100.0, 1_800), OrderId(3), moved_in(50.0, 2_600))
+        );
+        // 3: 0.6 left by its status, and the fill still to come takes it there.
+        // 5: 1 left by its status, less the fill the engine won't get.
+        let shared = lock(&session.shared);
+        assert_eq!(
+            shared.accounts.front().unwrap().orders,
+            [
+                (OrderId(3), Qty::from_f64(0.7)),
+                (OrderId(5), Qty::from_f64(0.8))
+            ]
+        );
+        assert_eq!(shared.open.len(), 2, "both still open");
+
+        // Futures: deposits and withdrawals, not trading or funding.
+        let update = |m: &str| {
+            json!({"e":"ACCOUNT_UPDATE","T":1_679_974_782_150_i64,"E":1_679_974_782_155_i64,
+                "a":{"m":m,"P":[],"B":[{"a":"USDT","wb":"685.31478079","cw":"677.17212454",
+                "bc":"0.00258637"}]}})
+        };
+        assert_eq!(
+            transfer(&update("ADMIN_DEPOSIT"), "USDT"),
+            Some(Event::Transfer {
+                ts: 1_679_974_782_150 * MS,
+                amount: Money::from_f64(0.00258637)
+            })
+        );
+        assert_eq!(transfer(&update("FUNDING_FEE"), "USDT"), None);
+        assert_eq!(transfer(&update("DEPOSIT"), "BUSD"), None);
+    }
+
+    #[test]
+    fn futures_cash_is_the_wallet_less_what_positions_cost() {
+        let (session, events, started) = session(Market::UsdM);
+        let ids: Vec<String> = (session.reconcile().iter())
+            .map(|request| serde_json::from_str::<Value>(request).unwrap()["method"].to_string())
+            .collect();
+        assert_eq!(ids, ["\"v2/account.balance\"", "\"v2/account.position\""]);
+        let answer = |message: Value| session.answer(&message.to_string(), &mut None);
+        answer(json!({"id":"sync1-balance","status":200,"result":[
+            {"asset":"BNB","balance":"1","updateTime":9},
+            {"asset":"USDT","balance":"10000","crossWalletBalance":"10000","updateTime":5}]}));
+        answer(json!({"id":"sync1-positions","status":200,"result":[
+            {"symbol":"ETHUSDT","positionSide":"BOTH","positionAmt":"3","entryPrice":"2000"},
+            {"symbol":"BTCUSDT","positionSide":"BOTH","positionAmt":"-0.5","entryPrice":"50000",
+                "updateTime":7}]}));
+        assert!(matches!(events.try_recv(), Ok(Event::Account { .. })));
+        let account = lock(&session.shared).accounts.pop_front().unwrap();
+        // Short 0.5 from 50,000: at 49,000 it makes 500 on the wallet's 10,000.
+        assert_eq!(account.cash, Money::from_f64(35_000.0));
+        assert_eq!(
+            account.held,
+            [(
+                InstrumentId(0),
+                Qty::from_f64(-0.5),
+                Some(Price::from_f64(50_000.0))
+            )]
+        );
+        assert_eq!(started.try_recv(), Ok(Ok(())));
+
+        // Later, a reading that fails lets the updates it held through as they are.
+        session.reconcile();
+        session.report(&json!({"s":"BTCUSDT","c":"qk7-5","S":"BUY","x":"TRADE",
+            "X":"FILLED","l":"0.5","L":"49000","n":"0","N":"USDT","T":1}));
+        answer(json!({"id":"sync2-balance","status":400,"error":{"msg":"Too many requests"}}));
+        let sent: Vec<Event> = events.try_iter().collect();
+        assert!(
+            matches!(sent[..], [Event::Fill(_), Event::Closed { .. }]),
+            "{sent:?}"
+        );
+        assert!(lock(&session.shared).reconciling.is_none());
+
+        let hedged = json!([{"symbol":"BTCUSDT","positionSide":"LONG","positionAmt":"1"}]);
+        let mut reading = Reconciling {
+            held: vec![(0.0, None)],
+            ..Reconciling::default()
+        };
+        let instruments = [btc()];
+        assert!(reading.take("positions", &hedged, &instruments).is_err());
     }
 
     #[test]

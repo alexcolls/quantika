@@ -62,7 +62,10 @@ fn main() -> io::Result<()> {
     if cli.is_file() {
         command.env("QUANTIKA_CLI", cli); // quantika.lua's new tabs run it too.
     }
-    command.args(["--", "sh", "-c", HOST]);
+    // QUANTIKA_APP tells quantika-cli it runs in this window, which does what it asks.
+    command
+        .env("QUANTIKA_APP", &exe)
+        .args(["--", "sh", "-c", HOST]);
     // Detached from the shell it was typed in, which gets its prompt back at once; closing that
     // shell leaves the window open. WezTerm logs to its own file.
     use std::os::unix::process::CommandExt;
