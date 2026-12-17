@@ -127,7 +127,8 @@ quantika                                                     # the same, in a wi
   sees your agents' credentials.
 - **Monitor**: candlestick charts from 1-minute bars to weekly, in real pixels where the terminal
   draws pictures (half blocks elsewhere), with volume and a cursor: `[`/`]` change the timeframe,
-  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll. A backtest run:
+  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll, `l` draws a
+  low-pass filter (Ehlers' Super Smoother) of the period you give over the closes. A backtest run:
   its return, sharpe, drawdown and trades, then the rest of its metrics, its first symbol's prices
   with every fill marked, its equity against holding that symbol, its drawdown and its fills.
   Every run, in a table that `s` sorts by return, sharpe, drawdown or trades, where Space marks
