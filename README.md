@@ -64,7 +64,7 @@ curl -fsSL https://quantika.trade/install.sh | sh
 | **Risk limits** | Every order is checked before any venue sees it: lot and tick rounding, no price yet, shorting, gross leverage, maximum order value, warm-up. A run trades within its `--budget`, and once equity falls `--max-drawdown` below its best it closes what it holds and stops. A live run refuses an account already holding more than its limits allow. |
 | **Live execution** | Binance spot and USDⓈ-M futures, testnet by default, with Ed25519 API keys; OANDA FX, metals and CFDs, on a practice account by default. `--paper` trades on live prices, and `--mainnet` with real money when you mean it. A run starts from the account's balances and positions, fetches the bars it missed, and reconciles after every reconnect. It runs as a daemon of its own that outlives the terminal app. |
 | **Derivatives** | Perpetual futures today: USDⓈ-M contracts with leverage and shorts, live and in backtests, through the same engine. Options chains, Greeks and volatility surfaces are next. |
-| **Agentic trading** | Claude Code, Codex and ten other coding agents run in the Terminal pane, inside your checkout, beside the charts and runs: they write strategies, test them and run backtests. The repo ships quant skills that teach them the traps: overfitting and the deflated Sharpe ratio, look-ahead and survivorship bias, cost models, position sizing. The `agent` strategy has Claude trade through the engine itself: at each bar it sets each symbol's share of equity, and every answer is cached by its request, so a backtest run again asks nothing twice and comes out the same. |
+| **Agentic trading** | Claude Code, Codex and ten other coding agents run in the Terminal pane, inside your project, beside the charts and runs: they write strategies in its `strategies/` folder, test them and run backtests, and Quantika compiles them as they run. The repo ships quant skills that teach them the traps: overfitting and the deflated Sharpe ratio, look-ahead and survivorship bias, cost models, position sizing. The `agent` strategy has Claude trade through the engine itself: at each bar it sets each symbol's share of equity, and every answer is cached by its request, so a backtest run again asks nothing twice and comes out the same. |
 
 ## Performance
 
@@ -183,7 +183,7 @@ Intervals are `1m`, `5m`, `15m`, `30m`, `1h`, `1d` and `1wk`.
 | `fetch SYMBOL… [--interval 1d] [--from YYYY-MM-DD]` | Brings bars into the catalog |
 | `fetch SYMBOL… --ticks --from YYYY-MM-DD [--to YYYY-MM-DD]` | Brings a Binance symbol's trades, a day at a time from its archive, to replay with `backtest --ticks` |
 | `ls` | The catalog's series: symbol, interval, bar count, first and last date |
-| `strategies` | The registered strategies and their parameters |
+| `strategies [--json]` | Quantika's strategies and the project's, and their parameters |
 | `backtest NAME --symbols A,B [options] [param=value…]` | Runs a strategy over stored bars, or with `--ticks` over the ticks live runs recorded, prints its metrics and keeps the run |
 | `sweep NAME --symbols A,B [options] param=5,10 param=50..200:50 … [--by sharpe] [--top 20]` | Backtests every combination of the parameters' values on every core, and lists the best by any metric: see [Tuning one](./docs/strategies.md#tuning-one) |
 | `walk NAME --symbols A,B [options] param=… --train 3y --test 1y [--by sharpe]` | Walk-forward: picks the best parameters over each training span, runs them over the span after it, and joins those into one out-of-sample result |
@@ -251,8 +251,9 @@ crates/
   data/         storage (mmap bar files, SQLite catalog) and inbound connectors (Yahoo, Binance)
   engine/       the event loop: replay, simulated venue, portfolio, risk, metrics
   exec/         outbound connectors: live order entry (Binance)
-  strategies/   strategies, and the registry the CLI and TUI run them by name from
-  cli/          quantika-cli: the terminal app and the commands; tests/cli.rs is the end-to-end lane
+  strategies/   the strategies that ship, and their registry; yours go in your project
+  run/          the commands, and building and running a project's own strategies
+  cli/          quantika-cli: the terminal app; tests/cli.rs is the end-to-end lane
 desktop/        quantika: the app's own window, running quantika-cli, a project per tab
 site/           quantika.trade: the website, in Astro, built from this repository
 docs/           the documentation, also served at quantika.trade/docs

@@ -1,8 +1,9 @@
 # Strategies
 
-A strategy is a Rust type that implements `quantika_engine::Strategy`, plus an entry in the
-registry in [`crates/strategies`](../crates/strategies/src/lib.rs), which is how the CLI and the
-TUI find it by name. The same code backtests, replays recorded ticks and trades live.
+A strategy is a Rust type that implements `quantika_engine::Strategy`, plus an `ENTRY` that names
+it and its parameters. Yours are files in your project's `strategies/` folder, which the CLI and the
+TUI run by file name, beside the three that ship with Quantika. The same code backtests, replays
+recorded ticks and trades live.
 
 ## The three that ship
 
@@ -36,14 +37,14 @@ per step too, each with `calls` of its own: count them before sweeping the agent
 `buy_hold` is the whole pattern in thirty lines:
 
 ```rust
-//! crates/strategies/src/buy_hold.rs
+//! strategies/my_strategy.rs, in your project
 use quantika_core::{Bar, InstrumentId};
 use quantika_engine::{Ctx, Strategy, backtest, live, replay};
 
-use crate::Entry;
+use quantika_strategies::Entry;
 
 pub const ENTRY: Entry = Entry {
-    name: "buy_hold",
+    name: "my_strategy",
     about: "an equal share of equity in each symbol, bought once",
     params: &[],
     backtest: |setup, _| backtest(BuyHold { bought: Vec::new() }, setup),
@@ -68,9 +69,28 @@ impl Strategy for BuyHold {
 }
 ```
 
-1. Add a module to `crates/strategies/src/` with the strategy and its `ENTRY`.
-2. Declare it in `lib.rs` (`pub mod my_strategy;`) and add `my_strategy::ENTRY` to `ALL`.
-3. `quantika-cli strategies` lists it, and `backtest my_strategy …` runs it.
+1. Save the strategy and its `ENTRY` in your project as `strategies/my_strategy.rs`: lowercase
+   letters, digits and `_`, the same name as the `ENTRY`'s, and not one of Quantika's.
+2. In the project's folder, `quantika-cli strategies` lists it and `quantika-cli backtest
+   my_strategy …` runs it. So do `sweep`, `walk`, `mc`, `live` and the app's forms.
+
+There is nothing to register or install. Running one of a project's strategies compiles them all,
+with the engine from the Quantika checkout `quantika-cli` was built from, into a program of the
+project's own under `$QUANTIKA_HOME/build`. The first build after installing or updating Quantika
+takes a few minutes; after that, an edited strategy takes a second or two, and an unchanged one
+less. A file that doesn't compile stops the project's other strategies too, and says where it's
+wrong.
+
+Building in seconds leaves out the slowest optimizations Quantika's own strategies get, so a
+project's run about a quarter slower: 4.9 against 6.4 million events a second on one machine.
+
+A strategy can use `std`, `quantika_core`, `quantika_data`, `quantika_engine` and
+`quantika_strategies`. Code that several share goes in a folder, as only the files right in
+`strategies/` are strategies: `mod shared;` in one finds `strategies/shared/mod.rs`.
+
+Your strategies are yours: they never need to be in Quantika's source or on its GitHub. A new
+project's `AGENTS.md` tells the coding agents in it so, and so does every Claude Code tab.
+[`crates/strategies`](../crates/strategies/src/lib.rs) is for the ones that ship.
 
 ### Parameters
 
@@ -110,8 +130,8 @@ dynamically dispatched per event.
 
 Build a `Setup` over bars made in the test, run the entry's `backtest`, and assert on the
 `Report`: its `fills`, `equity` and `metrics`. The registry's test in
-[`crates/strategies/src/lib.rs`](../crates/strategies/src/lib.rs) does this for both strategies
-over a sine wave, and [`crates/cli/tests/cli.rs`](../crates/cli/tests/cli.rs) runs one through
+[`crates/strategies/src/lib.rs`](../crates/strategies/src/lib.rs) does this over a sine wave,
+and [`crates/cli/tests/cli.rs`](../crates/cli/tests/cli.rs) runs one through
 the real binary and checks that the same bars give the same numbers twice.
 
 Before trusting a result, the skills under `.claude/skills/` (`ml4t-lookahead-bias`,

@@ -156,7 +156,19 @@ fn the_first_time_it_asks_where_projects_go_and_new_ones_go_there() {
     assert_eq!(welcome.rows, [Row::New(folder.join("my algo"))]);
     let opened = Break(Some(folder.join("my algo")));
     assert_eq!(welcome.handle(key(KeyCode::Enter)), opened);
-    assert!(folder.join("my algo").is_dir());
+    // With a folder for its strategies, and rules for its agents that name Quantika's source.
+    assert!(folder.join("my algo/strategies").is_dir());
+    let rules = fs::read_to_string(folder.join("my algo/AGENTS.md")).unwrap();
+    assert!(rules.contains("never commit, push or open a pull request"));
+    let example = (rules.lines())
+        .find_map(|line| {
+            line.strip_prefix("- ")?
+                .strip_suffix(": one to start from.")
+        })
+        .unwrap();
+    assert!(Path::new(example).is_file(), "{example}");
+    let claude = fs::read_to_string(folder.join("my algo/CLAUDE.md")).unwrap();
+    assert_eq!(claude, "@AGENTS.md\n");
 
     // The next time it doesn't ask, and lists it.
     let mut welcome = Welcome::new(home.clone(), config, Some(folder.clone()));

@@ -114,7 +114,7 @@ const DD = (() => {
   return EQUITY.map((v) => ((peak = Math.max(peak, v)), v / peak - 1));
 })();
 
-const claudeHead = '<span class="m">claude · opus 5.5 · ~/quantika</span>\n<span class="m">──────────────────────────────────────</span>\n';
+const claudeHead = '<span class="m">claude · opus 5.5 · ~/algos/zscore</span>\n<span class="m">──────────────────────────────────────</span>\n';
 const ASK = 'write a zscore strategy: the close\'s z-score over `window` bars, long below -z, short above z, flat when it crosses 0';
 const asked = `${claudeHead}<span class="a">&gt;</span> ${esc(ASK)}\n\n`;
 const METRICS: [string, string][] = [
@@ -137,7 +137,7 @@ type Step = { chapter?: string; caption: string; hold: number; run: () => Promis
 const STEPS: Step[] = [
   {
     chapter: 'open',
-    caption: '<b>quantika ~/quantika</b> opens your checkout in three panes: Explorer, Terminal and Monitor. Claude Code starts in the Terminal.',
+    caption: '<b>quantika</b> opens your project in three panes: Explorer, Terminal and Monitor. Claude Code starts in the Terminal.',
     hold: 2200,
     run() {
       status = '';
@@ -188,7 +188,7 @@ const STEPS: Step[] = [
   },
   {
     chapter: 'build',
-    caption: 'Strategies are Rust, in <b>crates/strategies</b>. Ask Claude for one, beside the chart.',
+    caption: 'Strategies are Rust, in your project’s <b>strategies/</b>. Ask Claude for one, beside the chart.',
     hold: 500,
     async run() {
       await press('Alt+←');
@@ -199,16 +199,15 @@ const STEPS: Step[] = [
     },
   },
   {
-    caption: 'Claude reads the shipped strategies, writes <b>zscore.rs</b>, registers it, tests it and installs it.',
+    caption: 'Claude reads the shipped strategies, writes <b>zscore.rs</b> in your project and checks that it compiles.',
     hold: 2600,
     async run() {
       await press('Enter');
       const lines = [
-        'Read crates/strategies/src/sma_cross.rs',
-        'Wrote crates/strategies/src/zscore.rs <span class="g">+71</span>',
-        'Registered zscore in crates/strategies/src/lib.rs',
-        'Ran cargo test -p quantika-strategies <span class="g">12 passed</span>',
-        'Ran make install',
+        'Read ~/quantika/docs/strategies.md',
+        'Read ~/quantika/crates/strategies/src/sma_cross.rs',
+        'Wrote strategies/zscore.rs <span class="g">+71</span>',
+        'Ran quantika-cli strategies <span class="g">zscore listed</span>',
       ];
       for (let i = 0; i <= lines.length; i++) {
         body(2, asked + lines.map((l, j) => (j < i ? `<span class="g">●</span> ${l}` : j === i ? `<span class="y">●</span> ${l.replace(/<[^>]+>.*$/, '')}…` : '')).filter(Boolean).join('\n'));

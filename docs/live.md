@@ -164,7 +164,7 @@ per change:
 | `Done`: the final report, or why the run failed | Once, at the end |
 
 A client may send one line: `stop`. The types are `Run`, `Update` and `Snapshot` in
-[`crates/cli/src/live.rs`](../crates/cli/src/live.rs).
+[`crates/run/src/live.rs`](../crates/run/src/live.rs).
 
 ## What it does not do yet
 

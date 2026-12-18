@@ -5,8 +5,9 @@
 #
 # Quantika is compiled for the CPU it runs on, so this builds it. It clones the latest release into
 # ~/quantika (QUANTIKA_SRC picks another folder) and runs `make install`, which puts quantika-cli
-# and quantika in ~/.cargo/bin, with a menu entry. Run it again to update. Strategies are Rust in
-# that checkout, so an update never touches one with changes of your own: it says how to update it.
+# and quantika in ~/.cargo/bin, with a menu entry. Run it again to update. Keep the checkout: your
+# projects' strategies are built with it. An update never touches one with changes of your own: it
+# says how to update it.
 set -eu
 
 REPO=https://github.com/nexow-ai/quantika
@@ -81,10 +82,11 @@ echo
 printf '  %-52s %s\n' \
   'quantika-cli fetch SPY QQQ' 'daily bars from Yahoo' \
   'quantika-cli backtest sma_cross --symbols SPY,QQQ' 'a backtest, with its metrics' \
-  "quantika-cli $SRC" 'the app, in this terminal' \
-  "quantika $SRC" 'the app, in a window of its own'
+  'quantika-cli' 'the app, in this terminal: name a project to start one' \
+  'quantika' 'the app, in a window of its own'
 cat <<EOF
 
-  Strategies are Rust in $SRC/crates/strategies: \`make install\` there rebuilds.
+  Your strategies are Rust files in your project's strategies/ folder, compiled as they run.
+  They are built with $SRC, so keep it.
   Docs: https://quantika.trade/docs/
 EOF

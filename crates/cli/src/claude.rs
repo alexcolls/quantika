@@ -19,6 +19,13 @@ pub const MODELS: [&str; 4] = [
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The model and effort until the user picks others.
 pub const DEFAULT: (&str, &str) = ("claude-opus-5-5", "xhigh");
+/// Told to every Claude tab, as a folder opened as a project may not have the rules a new project
+/// starts with, and may be a Quantika checkout.
+const RULES: &str = "You are in Quantika's terminal app, in the user's project folder. A trading \
+    strategy you write goes in this folder as strategies/NAME.rs, with an ENTRY named NAME, and \
+    runs with `quantika-cli backtest NAME`: it is compiled when it runs. Never add the user's \
+    strategies to Quantika's own source (crates/strategies), and never commit, push or open a \
+    pull request with them to the Quantika repository.";
 const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 
 /// A coding agent's CLI other than Claude Code, which runs as it is, offered for install first if
@@ -169,6 +176,7 @@ pub fn launch(
 ) -> CommandBuilder {
     let mut command = command("claude", "Claude Code", INSTALL, root, env);
     command.args(["--model", model, "--effort", effort]);
+    command.args(["--append-system-prompt", RULES]);
     command.args([if resume { "--resume" } else { "--session-id" }, id]);
     if let Some(prompt) = prompt {
         command.arg(prompt);

@@ -1,0 +1,18 @@
+[package]
+name = "quantika-run"
+description = "Quantika's commands without its terminal app: fetch, backtest, sweep, walk, mc and live, and the projects they run strategies from"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+quantika-core.workspace = true
+quantika-data.workspace = true
+quantika-engine.workspace = true
+quantika-exec.workspace = true
+quantika-strategies.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
