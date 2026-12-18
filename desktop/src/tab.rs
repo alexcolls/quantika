@@ -318,9 +318,8 @@ fn command(start: &Start, pane: u64) -> CommandBuilder {
     let path = std::env::var("PATH").unwrap_or_default();
     command.env("PATH", format!("{}/.local/bin:{path}", home.display()));
     // This is its terminal, whichever this program was started from.
-    for other in ["TMUX", "TMUX_PANE", "WEZTERM_PANE", "WEZTERM_EXECUTABLE"] {
-        command.env_remove(other);
-    }
+    command.env_remove("TMUX");
+    command.env_remove("TMUX_PANE");
     command
 }
 
