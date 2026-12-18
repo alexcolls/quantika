@@ -11,7 +11,6 @@ quantika-core.workspace = true
 quantika-data.workspace = true
 quantika-engine.workspace = true
 quantika-run.workspace = true
-quantika-strategies.workspace = true
 crossterm.workspace = true
 portable-pty.workspace = true
 ratatui.workspace = true

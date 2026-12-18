@@ -1,7 +1,7 @@
 //! What the commands do, for the command line and the TUI alike.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use quantika_core::time::{DAY, MINUTE, civil_from_days, days_from_civil};
@@ -18,7 +18,11 @@ use quantika_exec::binance::{Binance, Keys};
 use quantika_exec::hyperliquid::Hyperliquid;
 use quantika_exec::ibkr::Ibkr;
 use quantika_exec::oanda::Oanda;
+use quantika_strategies::Entry;
 use rayon::prelude::*;
+use serde_json::json;
+
+use crate::project::Info;
 
 fn text<E: ToString>(err: E) -> String {
     err.to_string()
@@ -253,10 +257,37 @@ pub struct Ran {
     pub notes: Vec<String>,
 }
 
-fn strategy(name: &str) -> Result<&'static quantika_strategies::Entry, String> {
-    quantika_strategies::find(name).ok_or_else(|| {
-        let names: Vec<_> = quantika_strategies::ALL.iter().map(|e| e.name).collect();
-        format!("no strategy {name}: there are {}", names.join(", "))
+/// The project's own strategies, in the program they're built into.
+static PROJECT: OnceLock<&'static [(&'static str, Entry)]> = OnceLock::new();
+
+/// Takes the project's `strategies`, by file name, in with Quantika's.
+pub fn register(strategies: &'static [(&'static str, Entry)]) -> Result<(), String> {
+    for (file, entry) in strategies {
+        if entry.name != *file {
+            return Err(format!(
+                "strategies/{file}.rs: its ENTRY is called {}, not {file} like the file",
+                entry.name
+            ));
+        }
+    }
+    let _ = PROJECT.set(strategies);
+    Ok(())
+}
+
+/// Quantika's strategies, then the project's.
+fn all() -> impl Iterator<Item = &'static Entry> {
+    let project = PROJECT.get().copied().unwrap_or_default();
+    (quantika_strategies::ALL.iter()).chain(project.iter().map(|(_, entry)| entry))
+}
+
+fn strategy(name: &str) -> Result<&'static Entry, String> {
+    all().find(|entry| entry.name == name).ok_or_else(|| {
+        let names: Vec<_> = all().map(|e| e.name).collect();
+        format!(
+            "no strategy {name}: there are {}, and a project's own, in strategies/ of the folder \
+             this runs in",
+            names.join(", ")
+        )
     })
 }
 
@@ -1467,9 +1498,28 @@ pub fn ls(catalog: &Catalog) -> Result<String, String> {
     Ok(out)
 }
 
-/// The registry's strategies and their parameters.
+/// The strategies there are, as a list or a form shows them.
+pub fn infos() -> Vec<Info> {
+    all()
+        .map(|entry| Info {
+            name: entry.name,
+            about: entry.about,
+            params: entry.params,
+        })
+        .collect()
+}
+
+/// The strategies, as JSON for programs.
+pub fn strategies_json() -> String {
+    let all: Vec<_> = (infos().iter())
+        .map(|info| json!({"name": info.name, "about": info.about, "params": info.params}))
+        .collect();
+    format!("{}\n", serde_json::Value::from(all))
+}
+
+/// The strategies and their parameters.
 pub fn strategies() -> String {
-    (quantika_strategies::ALL.iter())
+    all()
         .map(|e| format!("{:<10} {}  {}\n", e.name, e.about, e.usage()))
         .collect()
 }

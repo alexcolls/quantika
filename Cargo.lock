@@ -2557,7 +2557,6 @@ dependencies = [
  "quantika-data",
  "quantika-engine",
  "quantika-run",
- "quantika-strategies",
  "ratatui",
  "ratatui-image",
  "resvg",

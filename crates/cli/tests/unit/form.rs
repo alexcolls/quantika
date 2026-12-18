@@ -37,7 +37,7 @@ fn screen(form: &Form) -> String {
 fn a_spec_goes_into_its_fields_and_comes_back_as_the_same_words() {
     let spec = "sma_cross --symbols SPY,QQQ --interval 1h --from 2024-01-02 --cash 5000 \
                 --short fast=5 --fee-unit 0.01";
-    let form = Form::new(Kind::Backtest, spec);
+    let form = Form::new(Kind::Backtest, spec, commands::infos());
     assert!(
         form.more,
         "cash and short are under More options, which open"
@@ -52,7 +52,11 @@ fn a_spec_goes_into_its_fields_and_comes_back_as_the_same_words() {
     );
     assert!(commands::parse_spec(&made).is_ok());
     // Neither --paper nor --mainnet: the venue's test account.
-    let test = Form::new(Kind::Live, "sma_cross --symbols binance:BTCUSDT");
+    let test = Form::new(
+        Kind::Live,
+        "sma_cross --symbols binance:BTCUSDT",
+        commands::infos(),
+    );
     let mode = test.fields.iter().find(|field| field.part == Part::Mode);
     assert_eq!(mode.map(Field::value), Some("Test account"));
     assert_eq!(
@@ -60,7 +64,11 @@ fn a_spec_goes_into_its_fields_and_comes_back_as_the_same_words() {
         words("sma_cross --symbols binance:BTCUSDT --interval 1m")
     );
     // --paper: Quantika's own simulator.
-    let live = Form::new(Kind::Live, "sma_cross --symbols binance:BTCUSDT --paper");
+    let live = Form::new(
+        Kind::Live,
+        "sma_cross --symbols binance:BTCUSDT --paper",
+        commands::infos(),
+    );
     let mode = live.fields.iter().find(|field| field.part == Part::Mode);
     assert_eq!(mode.map(Field::value), Some("Simulator"));
     assert!(!live.more);
@@ -72,7 +80,7 @@ fn a_spec_goes_into_its_fields_and_comes_back_as_the_same_words() {
 
 #[test]
 fn another_strategy_brings_its_parameters_and_a_changed_one_is_said() {
-    let mut form = Form::new(Kind::Backtest, "buy_hold --symbols SPY");
+    let mut form = Form::new(Kind::Backtest, "buy_hold --symbols SPY", commands::infos());
     assert_eq!(form.words(), words("buy_hold --symbols SPY --interval 1d"));
     form.on_key(key(KeyCode::Right));
     assert_eq!(form.words(), words("sma_cross --symbols SPY --interval 1d"));
@@ -92,7 +100,11 @@ fn another_strategy_brings_its_parameters_and_a_changed_one_is_said() {
 #[test]
 fn a_mistake_stays_in_the_form_under_its_field() {
     let (home, catalog) = catalog("mistake");
-    let mut form = Form::new(Kind::Backtest, "sma_cross --symbols SPY --from 2024-13-01");
+    let mut form = Form::new(
+        Kind::Backtest,
+        "sma_cross --symbols SPY --from 2024-13-01",
+        commands::infos(),
+    );
     assert_eq!(form.check(&catalog), None);
     let at = |form: &Form| form.error.as_ref().and_then(|(at, _)| *at).unwrap();
     assert_eq!(form.fields[at(&form)].label, "From");
@@ -106,7 +118,11 @@ fn a_mistake_stays_in_the_form_under_its_field() {
     assert!(screen(&form).contains("✗ no 1d bars of SPY: fetch them in Data (n)"));
 
     // A mainnet run without its limits unfolds More options, to the budget.
-    let mut live = Form::new(Kind::Live, "sma_cross --symbols binance:BTCUSDT --mainnet");
+    let mut live = Form::new(
+        Kind::Live,
+        "sma_cross --symbols binance:BTCUSDT --mainnet",
+        commands::infos(),
+    );
     assert!(!live.more);
     assert_eq!(live.check(&catalog), None);
     assert!(live.more);
@@ -122,4 +138,35 @@ fn a_mistake_stays_in_the_form_under_its_field() {
         ))
     );
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_projects_strategies_show_their_parameters_once_built() {
+    let info = |params| Info {
+        name: "zscore",
+        about: "far from its mean",
+        params,
+    };
+    let with = |params| {
+        let mut all = commands::infos();
+        all.push(info(params));
+        all
+    };
+    // Unbuilt, its parameters are unknown: one given goes in Other.
+    let spec = "zscore --symbols SPY --interval 1d window=50";
+    let mut form = Form::new(Kind::Backtest, spec, with(&[]));
+    assert_eq!(form.words(), words(spec));
+    form.on_key(key(KeyCode::Down));
+    retype(&mut form, "QQQ");
+    form.learn(with(&[("window", 100.0), ("z", 2.0)]));
+    assert_eq!(
+        form.words(),
+        words("zscore --symbols QQQ --interval 1d window=50")
+    );
+    let shown = screen(&form);
+    assert!(shown.contains("window") && shown.contains("far from its mean"));
+    let Row::Field(at) = form.rows()[form.focus] else {
+        panic!("the focus left its field");
+    };
+    assert_eq!(form.fields[at].label, "Symbols");
 }

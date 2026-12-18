@@ -1,6 +1,6 @@
 [package]
 name = "quantika-run"
-description = "Quantika's commands without its terminal app: fetch, backtest, sweep, walk, mc and live"
+description = "Quantika's commands without its terminal app: fetch, backtest, sweep, walk, mc and live, and the projects they run strategies from"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

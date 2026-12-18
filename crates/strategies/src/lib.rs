@@ -1,7 +1,8 @@
 //! Strategies, and the registry the CLI and TUI find them in by name.
 //!
-//! A new strategy is a module with a `Strategy` and an [`Entry`], listed in [`ALL`]. Each entry
-//! runs its own `Engine<ThatStrategy>`, so nothing is dynamically dispatched per event.
+//! One of Quantika's is a module with a `Strategy` and an [`Entry`], listed in [`ALL`]. A project's
+//! own has the same two in a file in the project's `strategies/`, never here. Each entry runs its
+//! own `Engine<ThatStrategy>`, so nothing is dynamically dispatched per event.
 
 pub mod agent;
 pub mod buy_hold;
@@ -31,9 +32,9 @@ pub struct Entry {
     pub about: &'static str,
     /// Each parameter and its default.
     pub params: &'static [(&'static str, f64)],
-    backtest: fn(&Setup, &Params) -> Result<Report, String>,
-    live: fn(&Setup, &Params, Live) -> Result<Report, String>,
-    replay: fn(&Setup, &Params, Ts, Ticks<'_>) -> Result<Report, String>,
+    pub backtest: fn(&Setup, &Params) -> Result<Report, String>,
+    pub live: fn(&Setup, &Params, Live) -> Result<Report, String>,
+    pub replay: fn(&Setup, &Params, Ts, Ticks<'_>) -> Result<Report, String>,
 }
 
 impl Entry {
