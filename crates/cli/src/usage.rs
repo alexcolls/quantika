@@ -217,7 +217,7 @@ impl Sampler {
         let window =
             std::iter::successors(Some(me), |pid| system.process(*pid)?.parent()).find(|pid| {
                 let name = system.process(*pid).map(|p| p.name().to_string_lossy());
-                name.is_some_and(|name| name.starts_with("wezterm"))
+                name.is_some_and(|name| name == "quantika")
             });
         Sampler {
             system,

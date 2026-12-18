@@ -22,7 +22,7 @@ pub enum Action {
     Keys(&'static [(KeyCode, KeyModifiers)]),
     /// A footer button's popover, which has no key.
     Popover(Popover),
-    /// Asks the Quantika window to do it, through its `quantika.lua`: the keys are the window's.
+    /// Asks the Quantika window to do it, which has the keys for it, but for renaming's.
     Window(&'static str),
 }
 
@@ -229,14 +229,6 @@ pub const COMMANDS: &[Command] = &[
         "Full screen, and back to the small window",
         "Alt+Enter",
         "fullscreen",
-    ),
-    window("Split: a terminal above", "Alt+Shift+↑", "split Up"),
-    window("Split: a terminal below", "Alt+Shift+↓", "split Down"),
-    window("Split: a terminal on the left", "Alt+Shift+←", "split Left"),
-    window(
-        "Split: a terminal on the right",
-        "Alt+Shift+→",
-        "split Right",
     ),
     keys(
         "First tab, in the Explorer pane",

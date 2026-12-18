@@ -709,6 +709,10 @@ pub fn spawn(
     // This pane is the program's terminal, even when Quantika itself runs inside tmux.
     command.env_remove("TMUX");
     command.env_remove("TMUX_PANE");
+    // A quantika-cli run in here is in this pane, not in the Quantika window.
+    for name in ["QUANTIKA_APP", "QUANTIKA_PANE", "QUANTIKA_FRESH"] {
+        command.env_remove(name);
+    }
     let child = pair.slave.spawn_command(command).map_err(text)?;
     drop(pair.slave);
 

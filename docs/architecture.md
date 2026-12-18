@@ -11,7 +11,7 @@
                \    /
                 cli         quantika-cli: the TUI and the commands
 
-            desktop         quantika: a WezTerm window running quantika-cli
+            desktop         quantika: a native window running quantika-cli
 ```
 
 | Crate | Holds |
@@ -22,7 +22,7 @@
 | `quantika-exec` | The connectors that send orders out: Binance order entry, implementing the engine's `Venue` |
 | `quantika-strategies` | The strategies and the registry ([Strategies](./strategies.md)) |
 | `quantika-cli` | The commands; the terminal app — Explorer, Terminal (shells and coding agents, each in a pty) and Monitor panes, with per-project sessions; and the live daemon ([Live trading](./live.md)) |
-| `quantika` (desktop) | Opens WezTerm with your config and `quantika-cli` in it |
+| `quantika` (desktop) | The app's own window: `quantika-cli` in a pty per project tab, drawn with OpenGL. It links none of the crates above |
 
 Feeds (data in) live in `data` and order adapters (data out) in `exec`, so a backtest never links
 anything that can place an order.

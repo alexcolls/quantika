@@ -40,7 +40,8 @@ if [ "$(printf '%s\n%s\n' "$MSRV" "$rust" | sort -V | head -n1)" != "$MSRV" ]; t
   rustup update stable
 fi
 
-tag=$(git ls-remote --tags --refs --sort=-v:refname "$REPO" 'v*' | head -n1 | sed 's|.*refs/tags/||')
+# The newest stable version: prereleases, such as v0.19.0-dev.2, have more after the number.
+tag=$(git ls-remote --tags --refs --sort=-v:refname "$REPO" 'v*' | sed -n 's|.*refs/tags/\(v[0-9.]*\)$|\1|p' | head -n1)
 [ -n "$tag" ] || die "Couldn't find a Quantika release on GitHub."
 
 if [ -d "$SRC/.git" ]; then
@@ -81,7 +82,7 @@ printf '  %-52s %s\n' \
   'quantika-cli fetch SPY QQQ' 'daily bars from Yahoo' \
   'quantika-cli backtest sma_cross --symbols SPY,QQQ' 'a backtest, with its metrics' \
   "quantika-cli $SRC" 'the app, in this terminal' \
-  "quantika $SRC" 'the app, in a window of its own (needs WezTerm)'
+  "quantika $SRC" 'the app, in a window of its own'
 cat <<EOF
 
   Strategies are Rust in $SRC/crates/strategies: \`make install\` there rebuilds.

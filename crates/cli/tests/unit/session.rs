@@ -55,13 +55,13 @@ fn other_tabs_are_the_window_record_but_this_pane() {
     fs::write(window_file(&config), "[").unwrap();
     assert_eq!(other_tabs(&config, 1), 0, "a broken one");
 
-    // As quantika.lua writes it: two windows, a project tab, a shell's and another project's.
+    // As the window writes it: two windows, one with two projects, and one on the welcome.
     let record = json!([
         {"active": 1, "tabs": [
             {"pane": 1, "root": "/code/app"},
             {"pane": 2, "root": "/code/site"},
         ]},
-        {"active": 0, "tabs": [{"pane": 5, "cwd": "/home"}]},
+        {"active": 0, "tabs": [{"pane": 5, "title": "Quantika"}]},
     ]);
     fs::write(window_file(&config), record.to_string()).unwrap();
     assert_eq!(other_tabs(&config, 1), 2);
@@ -74,11 +74,11 @@ fn window_tabs_are_those_of_the_window_with_this_pane_each_with_its_title() {
     assert!(window_tabs(&config, 1).is_empty(), "no record yet");
     // Titles as its tab shows them, or else from the folder: an older record has none.
     let record = json!([
-        {"active": 0, "tabs": [{"pane": 9, "cwd": "/elsewhere", "title": "zsh"}]},
+        {"active": 0, "tabs": [{"pane": 9, "root": "/elsewhere", "title": "zsh"}]},
         {"active": 1, "tabs": [
             {"pane": 1, "root": "/code/app", "agents": "2 1 0 0"},
-            {"pane": 2, "welcome": true, "title": "Quantika"},
-            {"pane": 3, "cwd": "/home/me", "title": "api"},
+            {"pane": 2, "title": "Quantika"},
+            {"pane": 3, "root": "/home/me", "title": "api"},
         ]},
     ]);
     fs::write(window_file(&config), record.to_string()).unwrap();
