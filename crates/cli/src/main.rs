@@ -3,12 +3,10 @@
 mod app;
 mod chart;
 mod claude;
-mod commands;
 mod explorer;
 mod form;
 mod git;
 mod keymap;
-mod live;
 mod media;
 mod modal;
 mod monitor;
@@ -25,7 +23,7 @@ mod welcome;
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,8 +37,8 @@ use crossterm::style::Print;
 use crossterm::terminal::SetTitle;
 use quantika_core::Interval;
 use quantika_core::time::{now, parse_date};
-use quantika_data::{Catalog, default_home};
-use tokio::signal::unix::{SignalKind, signal};
+use quantika_data::Catalog;
+use quantika_run::{catalog, commands, live};
 
 use app::{App, Event};
 
@@ -112,11 +110,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn catalog() -> Result<Catalog, String> {
-    let home = default_home();
-    Catalog::open(&home).map_err(|err| format!("{}: {err}", home.display()))
-}
-
 /// The value after `--name` in `args`, if it is there.
 fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let at = args.iter().position(|arg| arg == name)?;
@@ -183,49 +176,6 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
             print!("{}", commands::ls(&catalog()?)?);
             Ok(())
         }
-        "strategies" => {
-            print!("{}", commands::strategies());
-            Ok(())
-        }
-        "backtest" => {
-            let ran = commands::backtest(&catalog()?, args)?;
-            print!("{}", commands::report_text(&ran));
-            Ok(())
-        }
-        "sweep" => {
-            print!("{}", commands::sweep(&catalog()?, args)?);
-            Ok(())
-        }
-        "walk" => {
-            print!("{}", commands::walk(&catalog()?, args)?);
-            Ok(())
-        }
-        "mc" => {
-            print!("{}", commands::mc(&catalog()?, args)?);
-            Ok(())
-        }
-        "live" => {
-            static STOP: AtomicBool = AtomicBool::new(false);
-            // Ctrl+C or SIGTERM stops the run and keeps it, as the TUI's s does.
-            thread::spawn(|| {
-                let Ok(runtime) = quantika_data::ws::runtime() else {
-                    return;
-                };
-                let stopped = runtime.block_on(async {
-                    let mut term = signal(SignalKind::terminate()).ok()?;
-                    tokio::select! {
-                        said = tokio::signal::ctrl_c() => said.ok(),
-                        _ = term.recv() => Some(()),
-                    }
-                });
-                if stopped.is_some() {
-                    STOP.store(true, Ordering::Relaxed);
-                }
-            });
-            println!("Ctrl+C stops the run.");
-            print!("{}", live::serve(&catalog()?, args, &STOP)?);
-            Ok(())
-        }
         "oanda" => oanda::command(args),
         "bench" => {
             let number = |name: &str, default: usize| -> Result<usize, String> {
@@ -237,10 +187,8 @@ fn run(command: &str, args: &[String]) -> Result<(), String> {
             print!("{}", commands::bench(instruments.max(1), bars.max(2)));
             Ok(())
         }
-        other => Err(format!(
-            "no command {other}\n{USAGE}{}",
-            commands::BACKTEST_USAGE
-        )),
+        // The ones that run a strategy, which may be the project's.
+        command => quantika_run::run(command, args),
     }
 }
 

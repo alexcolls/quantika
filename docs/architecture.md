@@ -9,7 +9,9 @@
            \    /    \
             exec    strategies
                \    /
-                cli         quantika-cli: the TUI and the commands
+                run         the commands, and building a project's own strategies
+               /    \
+            cli    a project's program
 
             desktop         quantika: a native window running quantika-cli
 ```
@@ -20,8 +22,9 @@
 | `quantika-data` | The bar store and the SQLite catalog ([Data](./data.md)), and the connectors that bring data in: Yahoo history, Binance history and the Binance live feed |
 | `quantika-engine` | `Engine`, `Replay`, the simulated venue, the portfolio, risk limits and the metrics |
 | `quantika-exec` | The connectors that send orders out: Binance order entry, implementing the engine's `Venue` |
-| `quantika-strategies` | The strategies and the registry ([Strategies](./strategies.md)) |
-| `quantika-cli` | The commands; the terminal app — Explorer, Terminal (shells and coding agents, each in a pty) and Monitor panes, with per-project sessions; and the live daemon ([Live trading](./live.md)) |
+| `quantika-strategies` | The strategies that ship and their registry ([Strategies](./strategies.md)) |
+| `quantika-run` | The commands, the live daemon ([Live trading](./live.md)), and building a project's own strategies into a program that runs the same commands with them |
+| `quantika-cli` | The terminal app — Explorer, Terminal (shells and coding agents, each in a pty) and Monitor panes, with per-project sessions — and the command line. A command that needs one of the project's strategies becomes the project's program |
 | `quantika` (desktop) | The app's own window: `quantika-cli` in a pty per project tab, drawn with OpenGL. It links none of the crates above |
 
 Feeds (data in) live in `data` and order adapters (data out) in `exec`, so a backtest never links

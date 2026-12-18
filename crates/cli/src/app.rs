@@ -24,6 +24,7 @@ use quantika_data::oanda::Env;
 use quantika_data::yahoo::{self, Quote};
 use quantika_data::{Catalog, RunInfo, Watch};
 use quantika_engine::stats;
+use quantika_run::project::{self, Info};
 use ratatui::Frame;
 use ratatui::buffer::Buffer as ScreenBuffer;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
@@ -142,6 +143,8 @@ pub enum Event {
     Quotes(usize, Option<Vec<Quote>>),
     /// A fetch or backtest finished: what to say, and the run it made, if any.
     Done(Result<(String, Option<i64>), String>),
+    /// Quantika's strategies and the project's, now they're built, or why they weren't.
+    Strategies(Result<Vec<Info>, String>),
     /// A chart's bars and their decimals, or why they couldn't be fetched.
     Bars {
         symbol: String,
@@ -353,6 +356,13 @@ struct TextSelection {
     text: String,
 }
 
+/// How backtest `id` did, by its metrics.
+fn said(id: i64, metric: impl Fn(&str) -> f64) -> String {
+    let [made, sharpe, drawdown] =
+        ["total_return", "sharpe", "max_drawdown"].map(|name| stats::format(name, metric(name)));
+    format!("Run #{id}: return {made}, sharpe {sharpe}, max drawdown {drawdown}")
+}
+
 /// Follows the live run behind `stream`, through the app's channel.
 fn attach(tx: SyncSender<Event>, stream: UnixStream) {
     let updates = tx.clone();
@@ -406,6 +416,8 @@ pub struct App {
     pub root: PathBuf,
     tx: SyncSender<Event>,
     catalog: Catalog,
+    /// Quantika's strategies and the project's, as they were last built.
+    strategies: Vec<Info>,
     config_path: PathBuf,
     config: Value,
     pub focus: Focus,
@@ -517,6 +529,7 @@ impl App {
             root,
             tx,
             catalog,
+            strategies: Vec::new(),
             config_path,
             config,
             focus: Focus::Explorer,
@@ -931,7 +944,28 @@ impl App {
 
     /// Asks for the backtest to run, in a form filled in from `spec`.
     fn backtest_form(&mut self, spec: &str) {
-        self.modal = Some(Modal::Form(Box::new(Form::new(form::Kind::Backtest, spec))));
+        self.open_form(form::Kind::Backtest, spec);
+    }
+
+    /// Opens the form for `kind`, and builds the project's strategies meanwhile, if it has any,
+    /// for their parameters.
+    fn open_form(&mut self, kind: form::Kind, spec: &str) {
+        let mut strategies = project::unbuilt(&self.root);
+        for info in &mut strategies {
+            if let Some(known) = self.strategies.iter().find(|known| known.name == info.name) {
+                *info = *known;
+            }
+        }
+        self.modal = Some(Modal::Form(Box::new(Form::new(kind, spec, strategies))));
+        if project::names(&self.root).is_empty() {
+            return;
+        }
+        let (root, tx) = (self.root.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let built = (std::env::current_exe().map_err(|err| err.to_string()))
+                .and_then(|quantika| project::built(&quantika, &root));
+            let _ = tx.send(Event::Strategies(built));
+        });
     }
 
     /// Runs the form's backtest or starts its live run, if it checks out. Otherwise the form
@@ -1370,6 +1404,18 @@ impl App {
                 self.monitor.on_oanda(env, read);
                 self.needs_draw = true;
             }
+            Event::Strategies(built) => {
+                match built {
+                    Ok(strategies) => {
+                        if let Some(Modal::Form(form)) = &mut self.modal {
+                            form.learn(strategies.clone());
+                        }
+                        self.strategies = strategies;
+                    }
+                    Err(err) => self.message = Some(err),
+                }
+                self.needs_draw = true;
+            }
             Event::Acted(env, result) => {
                 self.message = Some(result.unwrap_or_else(|err| err));
                 self.monitor.refresh_oanda(env);
@@ -1628,8 +1674,8 @@ impl App {
                 });
             }
             Cmd::EditLive => {
-                let form = Form::new(form::Kind::Live, &self.monitor.live_spec);
-                self.modal = Some(Modal::Form(Box::new(form)));
+                let spec = self.monitor.live_spec.clone();
+                self.open_form(form::Kind::Live, &spec);
             }
             Cmd::StartLive => self.go_live(false),
             Cmd::StopLive => self.message = Some(self.monitor.stop_live()),
@@ -2496,20 +2542,36 @@ impl App {
 
     fn backtest(&mut self) {
         let words: Vec<String> = self.spec.split_whitespace().map(str::to_owned).collect();
-        let label = format!("running {}", words.first().map_or("", String::as_str));
+        let name = words.first().map_or("", String::as_str);
+        let label = format!("running {name}");
+        if project::names(&self.root).iter().any(|own| own == name) {
+            // Built into a program of their own, which keeps the run in the catalog.
+            let root = self.root.clone();
+            self.start(label, move |catalog| {
+                let quantika = std::env::current_exe().map_err(|err| err.to_string())?;
+                let id = project::backtest(&quantika, &root, &words)?;
+                let runs = catalog.runs().map_err(|err| err.to_string())?;
+                let run = runs.iter().find(|run| run.id == id);
+                let metric = |name: &str| {
+                    let metrics = run.map_or(&[][..], |run| &run.metrics);
+                    (metrics.iter())
+                        .find(|(n, _)| n == name)
+                        .map_or(f64::NAN, |m| m.1)
+                };
+                Ok((said(id, metric), Some(id)))
+            });
+            return;
+        }
         self.start(label, move |catalog| {
             let ran = commands::backtest(catalog, &words)?;
-            let metric = |name| {
+            let metric = |name: &str| {
                 (ran.report.metrics.iter())
                     .find(|(n, _)| *n == name)
                     .map_or(f64::NAN, |m| m.1)
             };
             let said = format!(
-                "Run #{}: return {}, sharpe {}, max drawdown {}, {} events in {:.1} ms",
-                ran.id,
-                stats::format("total_return", metric("total_return")),
-                stats::format("sharpe", metric("sharpe")),
-                stats::format("max_drawdown", metric("max_drawdown")),
+                "{}, {} events in {:.1} ms",
+                said(ran.id, metric),
                 ran.report.events,
                 ran.elapsed.as_secs_f64() * 1000.0
             );

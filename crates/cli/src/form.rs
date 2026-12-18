@@ -5,7 +5,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use quantika_core::Interval;
 use quantika_data::Catalog;
-use quantika_strategies::{ALL, Entry};
+use quantika_run::project::Info;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -114,6 +114,8 @@ pub enum Outcome {
 
 pub struct Form {
     pub kind: Kind,
+    /// The strategies to choose from.
+    strategies: Vec<Info>,
     fields: Vec<Field>,
     /// The row with the focus, an index into `rows()`.
     focus: usize,
@@ -123,14 +125,14 @@ pub struct Form {
 }
 
 impl Form {
-    /// The form for `kind`, filled in from `spec`, the words after `backtest` or `live`. What
-    /// it has no field for goes in Other.
-    pub fn new(kind: Kind, spec: &str) -> Form {
+    /// The form for `kind`, filled in from `spec`, the words after `backtest` or `live`, to
+    /// choose from `strategies`, of which there is at least one. What it has no field for goes in
+    /// Other.
+    pub fn new(kind: Kind, spec: &str, strategies: Vec<Info>) -> Form {
         let words: Vec<&str> = spec.split_whitespace().collect();
-        let entry = (words
-            .first()
-            .and_then(|name| quantika_strategies::find(name)))
-        .unwrap_or(&ALL[0]);
+        let strategy = (strategies.iter().copied())
+            .find(|info| words.first() == Some(&info.name))
+            .unwrap_or(strategies[0]);
         let mut interval = Field::choice(
             "Interval",
             Part::Option("--interval"),
@@ -144,7 +146,7 @@ impl Form {
             Field::choice(
                 "Strategy",
                 Part::Strategy,
-                ALL.iter().map(|e| e.name).collect(),
+                strategies.iter().map(|info| info.name).collect(),
             ),
             Field::text(
                 "Symbols",
@@ -184,16 +186,44 @@ impl Form {
         fields.push(Field::text("Other", Part::Rest, "--base USD --fee-unit 0.01 …").more());
         let mut form = Form {
             kind,
+            strategies,
             fields,
             focus: 0,
             more: false,
             error: None,
         };
-        form.pick_strategy(entry);
+        form.pick_strategy(strategy);
         form.fill(words.get(1..).unwrap_or_default());
         // Something under More options was given: show them.
         form.more = (form.fields.iter()).any(|f| f.more && !matches!(f.value(), "" | "no"));
         form
+    }
+
+    /// Takes `strategies` in place of those it had, once the project's are built and their
+    /// parameters known. What was filled in stays.
+    pub fn learn(&mut self, strategies: Vec<Info>) {
+        if strategies == self.strategies {
+            return;
+        }
+        let part = |form: &Form| match form.rows().get(form.focus) {
+            Some(Row::Field(at)) => Some(form.fields[*at].part),
+            _ => None,
+        };
+        let mut form = Form::new(self.kind, &self.words().join(" "), strategies);
+        form.more |= self.more;
+        let on = part(self);
+        let rows = form.rows();
+        form.focus = (rows.iter())
+            .position(|row| match row {
+                Row::Field(at) => Some(form.fields[*at].part) == on,
+                Row::More => on.is_none(),
+            })
+            .unwrap_or(0);
+        *self = form;
+    }
+
+    fn strategy(&self, name: &str) -> Option<Info> {
+        self.strategies.iter().copied().find(|i| i.name == name)
     }
 
     /// Puts `words` in their fields, and the rest in Other.
@@ -239,13 +269,13 @@ impl Form {
         }
     }
 
-    /// The strategy `entry`, with a field for each of its parameters, at its default.
-    fn pick_strategy(&mut self, entry: &'static Entry) {
-        self.set(Part::Strategy, entry.name);
+    /// Picks `strategy`, with a field for each of its parameters, at its default.
+    fn pick_strategy(&mut self, strategy: Info) {
+        self.set(Part::Strategy, strategy.name);
         self.fields
             .retain(|field| !matches!(field.part, Part::Param(..)));
         let at = (self.fields.iter().position(|field| field.more)).unwrap_or(self.fields.len());
-        let params = entry.params.iter().map(|&(name, default)| {
+        let params = strategy.params.iter().map(|&(name, default)| {
             let mut field = Field::text(name, Part::Param(name, default), "");
             field.set(&default.to_string());
             field
@@ -354,9 +384,9 @@ impl Form {
                 let next = field.choices[(now.unwrap_or(0) + step) % field.choices.len()];
                 field.set(next);
                 if field.part == Part::Strategy
-                    && let Some(entry) = quantika_strategies::find(next)
+                    && let Some(strategy) = self.strategy(next)
                 {
-                    self.pick_strategy(entry);
+                    self.pick_strategy(strategy);
                 }
             }
         }
@@ -481,7 +511,7 @@ pub fn draw(frame: &mut Frame, form: &Form) -> (Rect, TabHits) {
             }
         };
         if field.part == Part::Strategy {
-            let about = quantika_strategies::find(field.value()).map_or("", |entry| entry.about);
+            let about = form.strategy(field.value()).map_or("", |info| info.about);
             under(about.to_owned(), muted);
         }
         if let Some((Some(named), err)) = &form.error

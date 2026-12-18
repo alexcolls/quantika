@@ -18,6 +18,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::style::Print;
+use quantika_run::project;
 use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -152,6 +153,18 @@ fn find_repos(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
             find_repos(&path, depth - 1, found);
         }
     }
+}
+
+/// What a new project tells the coding agents that work in it: where its code goes.
+const AGENTS: &str = include_str!("agents.md");
+
+/// Creates the project `path`, with a folder for its strategies, and the rules its agents read:
+/// `AGENTS.md`, which Claude Code gets to through `CLAUDE.md`.
+fn start_project(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path.join(project::FOLDER))?;
+    let source = project::source().display().to_string();
+    fs::write(path.join("AGENTS.md"), AGENTS.replace("{SOURCE}", &source))?;
+    fs::write(path.join("CLAUDE.md"), "@AGENTS.md\n")
 }
 
 /// The projects to list: the recent ones, then those in `folder`, then the repositories in `home`.
@@ -422,7 +435,7 @@ impl Welcome {
     fn open(&mut self) -> ControlFlow<Option<PathBuf>> {
         match &self.rows[self.list.selected().unwrap_or(0)] {
             Row::Folder(path, _) => Break(Some(path.clone())),
-            Row::New(path) => match fs::create_dir_all(path) {
+            Row::New(path) => match start_project(path) {
                 Ok(()) => Break(Some(path.clone())),
                 Err(err) => {
                     self.message = Some(format!("{}: {err}", tilde(path, &self.home)));

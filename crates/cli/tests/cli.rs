@@ -51,9 +51,18 @@ fn seed(home: &Path) {
 }
 
 fn cli(home: &Path, args: &[&str]) -> Output {
+    cli_in(Path::new("."), home, args)
+}
+
+/// Runs it in the folder `project`. A project's strategies are built in this workspace's target
+/// folder, which has most of what they need.
+fn cli_in(project: &Path, home: &Path, args: &[&str]) -> Output {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
     Command::new(env!("CARGO_BIN_EXE_quantika-cli"))
         .args(args)
+        .current_dir(project)
         .env("QUANTIKA_HOME", home)
+        .env("CARGO_TARGET_DIR", target)
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -171,6 +180,53 @@ fn backtests_say_what_is_missing() {
         &["backtest", "sma_cross", "--symbols", "SPY", "fsat=5"],
     ));
     assert!(err.contains("sma_cross has no parameter fsat"), "{err}");
+}
+
+#[test]
+fn a_projects_own_strategies_run_by_file_name() {
+    let home = home("project");
+    seed(&home);
+    let project = home.join("my project");
+    let strategies = project.join("strategies");
+    std::fs::create_dir_all(&strategies).unwrap();
+    let own = |name: &str| {
+        include_str!("../../strategies/src/sma_cross.rs")
+            .replace("\"sma_cross\"", &format!("{name:?}"))
+    };
+    std::fs::write(strategies.join("mine.rs"), own("mine")).unwrap();
+
+    let listed = stdout(&cli_in(&project, &home, &["strategies"]));
+    assert!(
+        listed.contains("buy_hold") && listed.contains("mine"),
+        "{listed}"
+    );
+
+    // The same code in the project as in Quantika, so the same numbers.
+    let metrics = |name: &str| -> Vec<String> {
+        let args = ["backtest", name, "--symbols", "SPY", "fast=5", "slow=30"];
+        (stdout(&cli_in(&project, &home, &args)).lines())
+            .filter(|line| !line.trim_start().starts_with("engine"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mine = metrics("mine");
+    assert!(mine.iter().any(|line| line.contains("sharpe")), "{mine:?}");
+    assert_eq!(mine, metrics("sma_cross"));
+
+    // Elsewhere it isn't there.
+    let args = ["backtest", "mine", "--symbols", "SPY"];
+    let err = stderr(&cli(&home, &args));
+    assert!(err.contains("no strategy mine"), "{err}");
+
+    // An ENTRY with another name than its file, then a file that doesn't compile.
+    std::fs::write(strategies.join("mine.rs"), own("yours")).unwrap();
+    let err = stderr(&cli_in(&project, &home, &args));
+    assert!(err.contains("its ENTRY is called yours, not mine"), "{err}");
+    std::fs::write(strategies.join("mine.rs"), "oops").unwrap();
+    let err = stderr(&cli_in(&project, &home, &args));
+    assert!(err.contains("strategies/mine.rs:1"), "{err}");
+    let last = err.lines().last().unwrap();
+    assert!(last.contains("strategies/ doesn't compile"), "{err}");
 }
 
 #[test]
