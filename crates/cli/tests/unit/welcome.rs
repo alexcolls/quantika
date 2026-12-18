@@ -1,6 +1,8 @@
 //! Unit tests for `src/welcome.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
+use crossterm::event::KeyEvent;
+
 use super::*;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -75,7 +77,14 @@ fn typing_filters_projects_or_completes_a_path() {
 #[test]
 fn keys_stop_short_of_the_more_row_and_tab_completes_the_folder() {
     let home = temp_dir("keys");
-    let mut welcome = Welcome::new(home.clone(), Vec::new());
+    let with = |projects| {
+        let folder = Some(home.join("projects"));
+        let mut welcome = Welcome::new(home.clone(), home.join("config.json"), folder);
+        welcome.projects = projects;
+        welcome.refilter();
+        welcome
+    };
+    let mut welcome = with(Vec::new());
     assert_eq!(welcome.rows, [Row::Nothing]);
     welcome.step(1);
     assert_eq!(welcome.list.selected(), Some(0));
@@ -84,13 +93,13 @@ fn keys_stop_short_of_the_more_row_and_tab_completes_the_folder() {
     let many: Vec<_> = (0..FOLDER_ROWS + 2)
         .map(|n| (home.join(n.to_string()), "git"))
         .collect();
-    let mut welcome = Welcome::new(home.clone(), many);
+    let mut welcome = with(many);
     assert_eq!(welcome.rows[FOLDER_ROWS], Row::More(2));
     welcome.step(100);
     assert_eq!(welcome.list.selected(), Some(FOLDER_ROWS - 1));
 
     fs::create_dir_all(home.join("code/app")).unwrap();
-    let mut welcome = Welcome::new(home.clone(), vec![(home.join("code"), "git")]);
+    let mut welcome = with(vec![(home.join("code"), "git")]);
     welcome.complete();
     assert_eq!(welcome.input.text(), "~/code/");
     welcome.step(1);
@@ -101,6 +110,66 @@ fn keys_stop_short_of_the_more_row_and_tab_completes_the_folder() {
         Break(Some(home.join("code/app"))),
         "Enter opens the folder itself"
     );
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn the_first_time_it_asks_where_projects_go_and_new_ones_go_there() {
+    let home = temp_dir("first");
+    let config = home.join(".config/quantika/config.json");
+    session::save_config(&config, &json!({"theme": "Netrunner"})).unwrap();
+    fs::write(
+        home.join(".config/user-dirs.dirs"),
+        "# made by a desktop\nXDG_DOCUMENTS_DIR=\"$HOME/Documentos\"\n",
+    )
+    .unwrap();
+    let key = |code| Event::Key(KeyEvent::from(code));
+    let mut welcome = Welcome::new(home.clone(), config.clone(), None);
+    assert!(welcome.asking);
+    assert_eq!(welcome.input.text(), "~/Documentos/quantika");
+    // Somewhere it can't be: it says so and asks again.
+    fs::write(home.join("file"), "").unwrap();
+    welcome.input = LineInput::new("~/file/x");
+    assert_eq!(welcome.handle(key(KeyCode::Enter)), Continue(()));
+    assert!(welcome.asking && welcome.message.is_some());
+
+    welcome.input = LineInput::new("~/Documentos/quantika");
+    assert_eq!(welcome.handle(key(KeyCode::Enter)), Continue(()));
+    let folder = home.join("Documentos/quantika");
+    assert!(!welcome.asking && folder.is_dir());
+    let saved = session::load_config(&config);
+    assert_eq!(saved[PROJECTS], json!(folder));
+    assert_eq!(saved["theme"], "Netrunner", "the other settings stay");
+
+    // A name that isn't a project's starts one, and a path or a hidden name doesn't.
+    for (text, starts) in [
+        ("", false),
+        ("my algo", true),
+        ("~/x", false),
+        (".x", false),
+    ] {
+        welcome.input = LineInput::new(text);
+        assert_eq!(welcome.new_project().is_some(), starts, "{text}");
+    }
+    welcome.input = LineInput::new("my algo");
+    welcome.refilter();
+    assert_eq!(welcome.rows, [Row::New(folder.join("my algo"))]);
+    let opened = Break(Some(folder.join("my algo")));
+    assert_eq!(welcome.handle(key(KeyCode::Enter)), opened);
+    assert!(folder.join("my algo").is_dir());
+
+    // The next time it doesn't ask, and lists it.
+    let mut welcome = Welcome::new(home.clone(), config, Some(folder.clone()));
+    assert!(!welcome.asking);
+    assert_eq!(
+        welcome.rows,
+        [Row::Folder(folder.join("my algo"), "project")]
+    );
+    let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let _ = welcome.handle(Event::Key(ctrl_p));
+    assert!(welcome.asking, "Ctrl+P asks again");
+    assert_eq!(welcome.handle(key(KeyCode::Esc)), Continue(()));
+    assert!(!welcome.asking);
     fs::remove_dir_all(&home).unwrap();
 }
 
