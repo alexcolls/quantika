@@ -162,7 +162,7 @@ fn shells_get_the_hook_and_zsh_its_startup_files() {
             Some("history -a\neval \"$QUANTIKA_PROMPT\"")
         );
         assert_eq!(env("QUANTIKA_PROMPT").as_deref(), Some(BASH));
-        // A bash hooked already, as the window's are, is hooked once.
+        // A bash hooked already is hooked once.
         let mut again = command.clone();
         hook(&mut again);
         assert_eq!(again, command);

@@ -3,9 +3,7 @@
 //!
 //! A theme changes the terminal's own colors with escape sequences most terminals understand
 //! (OSC 4, 10, 11 and 12), so everything on screen follows it, Claude Code and shells included.
-//! The first ten are the Quantika window's (Alt+1 to 0 there, from wezterm-config). The window
-//! gets the others' colors from quantika-cli, and draws a gradient theme's gradient behind the
-//! text. Quantika Steel, the brand's steel and cyan, is the one worn until another is picked.
+//! The Quantika window also draws a gradient theme's gradient behind the text. Quantika Steel, the brand's steel and cyan, is the one worn until another is picked.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -40,9 +38,6 @@ pub const THEMES: [(&str, &str, &str, &str); 21] = [
 
 /// The theme worn until another is picked.
 pub const DEFAULT: &str = "Quantika Steel";
-
-/// How many of the themes the Quantika window has itself, as base.lua's Alt+1 to 0.
-const WINDOW_THEMES: usize = 10;
 
 /// The gradient themes: each one's name and its gradient's top and bottom colors. Its middle is
 /// the theme's background.
@@ -148,15 +143,15 @@ fn rgb(hex: &str) -> String {
 }
 
 /// What to write to the terminal for theme `name`, or `None` if there's no such theme. The
-/// Quantika window is told the theme too, 0 for none, to give its other panes the same colors and
-/// draw a gradient.
+/// Quantika window is told its gradient too, from the top, or none.
 pub fn sequence(name: &str) -> Option<String> {
+    let gradient = gradient(name).map_or(String::new(), |colors| colors.join(" "));
+    let gradient = user_var("QUANTIKA_GRADIENT", &gradient);
     if name == OWN {
-        return Some(format!("{RESET}{}", user_var("QUANTIKA_THEME", "0")));
+        return Some(format!("{RESET}{gradient}"));
     }
-    let index = THEMES.iter().position(|theme| theme.0 == name)?;
-    let (_, background, foreground, cursor) = THEMES[index];
-    let mut out = user_var("QUANTIKA_THEME", &window_theme(index));
+    let &(_, background, foreground, cursor) = THEMES.iter().find(|theme| theme.0 == name)?;
+    let mut out = gradient;
     for (index, color) in PALETTE.iter().enumerate() {
         out += &format!("\x1b]4;{index};{}\x07", rgb(color));
     }
@@ -177,21 +172,8 @@ pub fn opacity(percent: u8) -> String {
     user_var("QUANTIKA_OPACITY", &percent.to_string())
 }
 
-/// What the Quantika window is told for theme `index`: its number for one of the window's own, or
-/// else the colors to make it from, background, foreground and cursor, then a gradient's from the
-/// top. A window from before a theme was added ignores what it doesn't know.
-fn window_theme(index: usize) -> String {
-    if index < WINDOW_THEMES {
-        return (index + 1).to_string();
-    }
-    let (name, background, foreground, cursor) = THEMES[index];
-    let mut colors = vec![background, foreground, cursor];
-    colors.extend(gradient(name).into_iter().flatten());
-    colors.join(" ")
-}
-
-/// Sets user variable `name` to `value`, which the Quantika window's `quantika.lua` watches to
-/// do what quantika-cli asks of it. Other terminals ignore it.
+/// Sets user variable `name` to `value`: how quantika-cli tells the Quantika window things and asks
+/// it for others, see `desktop/src/tab.rs`. Other terminals ignore it.
 pub fn user_var(name: &str, value: &str) -> String {
     let value = base64(value.as_bytes());
     format!("\x1b]1337;SetUserVar={name}={value}\x07")

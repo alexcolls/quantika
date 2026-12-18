@@ -85,6 +85,8 @@ pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<P
     if let Some(percent) = theme::saved_opacity(&settings) {
         look += &theme::opacity(percent);
     }
+    // No project, so the Quantika window draws its tabs itself.
+    look += &theme::user_var("QUANTIKA_ROOT", "");
     execute!(io::stdout(), Print(look))?;
     let home = home();
     let mut projects: Vec<_> = (session::recent(config).into_iter())
@@ -116,7 +118,6 @@ pub fn reexec(folder: Option<&Path>) -> io::Error {
         .unwrap_or_else(|| "quantika-cli".into());
     let mut command = Command::new(program);
     match folder {
-        // Where it works, too: WezTerm opens its splits in the folder of the program running.
         Some(folder) => command.arg(folder).current_dir(folder),
         None => command.env(VAR, "1"),
     };

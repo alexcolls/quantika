@@ -31,7 +31,7 @@ memmap2 = "0.9"
 miniz_oxide = "0.9"
 portable-pty = "0.9"
 ratatui = "0.30"
-# Real pixels in WezTerm, kitty, iTerm2 and sixel terminals, half blocks elsewhere.
+# Real pixels in the Quantika window, kitty, iTerm2 and sixel terminals, half blocks elsewhere.
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 # SVG and 2D drawing (its tiny-skia). Without text: the logo has none, and labels are cells.
 resvg = { version = "0.51", default-features = false }

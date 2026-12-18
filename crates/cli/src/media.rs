@@ -1,5 +1,6 @@
-//! Pictures in the terminal: real pixels where it can draw them (WezTerm, kitty, iTerm2, sixel
-//! terminals), half blocks elsewhere. From kalipso's media.rs, cut down to what Quantika draws.
+//! Pictures in the terminal: real pixels where it can draw them (the Quantika window, kitty,
+//! iTerm2, sixel terminals), half blocks elsewhere. From kalipso's media.rs, cut down to what
+//! Quantika draws.
 
 use std::sync::OnceLock;
 
@@ -13,9 +14,17 @@ use ratatui_image::{FontSize, Resize, StatefulImage};
 static PICKER: OnceLock<Picker> = OnceLock::new();
 
 /// Asks the terminal how it draws pictures. Must run before anything else reads stdin, which
-/// would take the answer.
+/// would take the answer. The Quantika window takes iTerm2's pictures, and needn't be asked.
 pub fn init() {
-    let _ = PICKER.set(Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()));
+    let picker = match std::env::var_os("QUANTIKA_APP") {
+        Some(_) => {
+            let mut picker = Picker::halfblocks();
+            picker.set_protocol_type(ProtocolType::Iterm2);
+            picker
+        }
+        None => Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()),
+    };
+    let _ = PICKER.set(picker);
 }
 
 fn picker() -> &'static Picker {

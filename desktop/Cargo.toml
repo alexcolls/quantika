@@ -1,7 +1,27 @@
 [package]
 name = "quantika"
-description = "The Quantika window: WezTerm with your config, running quantika-cli"
+description = "The Quantika app: a window of its own for quantika-cli, a project per tab"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+base64ct.workspace = true
+# Text: fonts, the system's for what ours lacks, shaping and emoji.
+cosmic-text = "0.19"
+# The window's surface. OpenGL only shows the finished picture: it's what lets the desktop
+# through, which winit's plain buffers (softbuffer) can't.
+glow = "0.18"
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+# quantika-cli sends its pictures as PNG.
+image = { workspace = true, features = ["png"] }
+portable-pty.workspace = true
+serde_json.workspace = true
+# Lines and blocks that meet from cell to cell, which fonts' don't.
+tiny-skia = "0.12"
+unicode-width.workspace = true
+vt100.workspace = true
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
