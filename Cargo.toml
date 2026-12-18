@@ -14,6 +14,7 @@ quantika-core = { path = "crates/core" }
 quantika-data = { path = "crates/data" }
 quantika-engine = { path = "crates/engine" }
 quantika-exec = { path = "crates/exec" }
+quantika-run = { path = "crates/run" }
 quantika-strategies = { path = "crates/strategies" }
 base64ct = { version = "1", features = ["alloc"] }
 bytemuck = { version = "1", features = ["derive"] }

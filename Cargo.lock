@@ -2556,16 +2556,13 @@ dependencies = [
  "quantika-core",
  "quantika-data",
  "quantika-engine",
- "quantika-exec",
+ "quantika-run",
  "quantika-strategies",
  "ratatui",
  "ratatui-image",
- "rayon",
  "resvg",
- "serde",
  "serde_json",
  "sysinfo",
- "tokio",
  "tui-term",
  "unicode-width",
  "vt100",
@@ -2617,6 +2614,21 @@ dependencies = [
  "quantika-engine",
  "serde_json",
  "sha3",
+ "tokio",
+]
+
+[[package]]
+name = "quantika-run"
+version = "0.19.0"
+dependencies = [
+ "quantika-core",
+ "quantika-data",
+ "quantika-engine",
+ "quantika-exec",
+ "quantika-strategies",
+ "rayon",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
