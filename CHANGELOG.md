@@ -15,6 +15,13 @@ Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a b
 
 * mention the Monitor's low-pass filter ([dfcf3d2](https://github.com/nexow-ai/quantika/commit/dfcf3d25e3647457f6b830cd88995ee151ec31ba))
 
+## [0.17.1-dev.1](https://github.com/nexow-ai/quantika/compare/v0.17.0...v0.17.1-dev.1) (2026-12-17)
+
+### Chores
+
+* ignore site build artifacts ([b1c2954](https://github.com/nexow-ai/quantika/commit/b1c2954593417fd86e7467a10863d82f4fc38639))
+* merge main into dev ([0779a42](https://github.com/nexow-ai/quantika/commit/0779a4283f19220449340b2b78a73c50e5d3a161))
+
 ## [0.17.0](https://github.com/nexow-ai/quantika/compare/v0.16.0...v0.17.0) (2026-12-16)
 
 ### Features
