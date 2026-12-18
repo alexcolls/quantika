@@ -81,7 +81,7 @@ printf '  %-52s %s\n' \
   'quantika-cli fetch SPY QQQ' 'daily bars from Yahoo' \
   'quantika-cli backtest sma_cross --symbols SPY,QQQ' 'a backtest, with its metrics' \
   "quantika-cli $SRC" 'the app, in this terminal' \
-  "quantika $SRC" 'the app, in a window of its own (needs WezTerm)'
+  "quantika $SRC" 'the app, in a window of its own'
 cat <<EOF
 
   Strategies are Rust in $SRC/crates/strategies: \`make install\` there rebuilds.
