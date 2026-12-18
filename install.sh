@@ -40,7 +40,8 @@ if [ "$(printf '%s\n%s\n' "$MSRV" "$rust" | sort -V | head -n1)" != "$MSRV" ]; t
   rustup update stable
 fi
 
-tag=$(git ls-remote --tags --refs --sort=-v:refname "$REPO" 'v*' | head -n1 | sed 's|.*refs/tags/||')
+# The newest stable version: prereleases, such as v0.19.0-dev.2, have more after the number.
+tag=$(git ls-remote --tags --refs --sort=-v:refname "$REPO" 'v*' | sed -n 's|.*refs/tags/\(v[0-9.]*\)$|\1|p' | head -n1)
 [ -n "$tag" ] || die "Couldn't find a Quantika release on GitHub."
 
 if [ -d "$SRC/.git" ]; then
