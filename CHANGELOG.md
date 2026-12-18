@@ -4,6 +4,33 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.19.0-dev.1](https://github.com/nexow-ai/quantika/compare/v0.18.0...v0.19.0-dev.1) (2026-12-18)
+
+### ⚠ BREAKING CHANGES
+
+* **desktop:** the window no longer reads a WezTerm configuration, and
+has no split panes or plain-shell tabs. quantika-cli --shell, which those
+used, is gone.
+
+### Features
+
+* **cli:** ask where projects go, and start new ones there ([7c526fd](https://github.com/nexow-ai/quantika/commit/7c526fd8db4e5d21a32674102699d30f57b285cd))
+* **desktop:** open the app in a window of its own, without WezTerm ([b8da18e](https://github.com/nexow-ai/quantika/commit/b8da18ebd6ab1e35c57ceb7f2ad32b84bd8431f8))
+
+### Bug Fixes
+
+* **cli:** keep the Quantika window's variables out of the Terminal pane ([0376e50](https://github.com/nexow-ai/quantika/commit/0376e50276226030c9ec09f42ffe6cb42ecc163e))
+* **cli:** keep the settings other tabs saved ([edd0c0c](https://github.com/nexow-ai/quantika/commit/edd0c0ccc7614ede6fe9aa70f5643418f6da1a56))
+
+### Documentation
+
+* describe the app's own window and the projects folder ([f1ab871](https://github.com/nexow-ai/quantika/commit/f1ab87166ec06c994faa538a553f53889754bb99))
+
+### Chores
+
+* ignore site build artifacts ([b1c2954](https://github.com/nexow-ai/quantika/commit/b1c2954593417fd86e7467a10863d82f4fc38639))
+* merge main into dev ([0779a42](https://github.com/nexow-ai/quantika/commit/0779a4283f19220449340b2b78a73c50e5d3a161))
+
 ## [0.18.0](https://github.com/nexow-ai/quantika/compare/v0.17.0...v0.18.0) (2026-12-17)
 
 ### Features
