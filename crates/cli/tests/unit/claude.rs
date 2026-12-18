@@ -227,10 +227,8 @@ fn a_tab_starts_its_conversation_under_its_id_and_resumes_a_saved_one() {
         argv.collect::<Vec<_>>().join(" ")
     };
     let resumed = words(launch(root, &[], DEFAULT, ("4f1c", true), None));
-    assert!(
-        resumed.ends_with("--effort xhigh --resume 4f1c"),
-        "{resumed}"
-    );
+    assert!(resumed.ends_with("--resume 4f1c"), "{resumed}");
+    assert!(resumed.contains("--append-system-prompt You are in Quantika's terminal app"));
     let new = words(launch(root, &[], DEFAULT, ("9a2b", false), None));
     assert!(new.ends_with("--session-id 9a2b"), "{new}");
     assert!(new.contains("--model claude-opus-5-5 --effort xhigh"));

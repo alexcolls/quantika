@@ -1,4 +1,6 @@
 /target
+# Strategies written in a checkout opened as a project are its user's, not Quantika's.
+/strategies/
 /site/node_modules/
 /site/dist/
 /site/.astro/
