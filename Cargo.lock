@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "quantika"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "arboard",
  "base64ct",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "quantika-agents"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "quantika-core",
  "quantika-data",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "quantika-cli"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "crossterm",
  "image",
@@ -2573,14 +2573,14 @@ dependencies = [
 
 [[package]]
 name = "quantika-core"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "quantika-data"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "bytemuck",
  "futures-util",
@@ -2598,14 +2598,14 @@ dependencies = [
 
 [[package]]
 name = "quantika-engine"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "quantika-core",
 ]
 
 [[package]]
 name = "quantika-exec"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "base64ct",
  "ed25519-dalek",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "quantika-strategies"
-version = "0.19.0-dev.2"
+version = "0.19.0-dev.3"
 dependencies = [
  "quantika-agents",
  "quantika-core",
