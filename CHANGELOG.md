@@ -4,6 +4,17 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.18.0](https://github.com/nexow-ai/quantika/compare/v0.17.0...v0.18.0) (2026-12-17)
+
+### Features
+
+* **engine:** add a low-pass filter indicator ([3cb0a2d](https://github.com/nexow-ai/quantika/commit/3cb0a2d84fb02017a7be57db1276005829576920))
+* **tui:** draw a low-pass filter over Monitor charts ([3015fea](https://github.com/nexow-ai/quantika/commit/3015feacad7bd3abbb80c533a199b591a94e2757))
+
+### Documentation
+
+* mention the Monitor's low-pass filter ([dfcf3d2](https://github.com/nexow-ai/quantika/commit/dfcf3d25e3647457f6b830cd88995ee151ec31ba))
+
 ## [0.17.1-dev.1](https://github.com/nexow-ai/quantika/compare/v0.17.0...v0.17.1-dev.1) (2026-12-17)
 
 ### Chores

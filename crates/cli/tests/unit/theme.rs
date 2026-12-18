@@ -6,32 +6,27 @@ use super::*;
 #[test]
 fn themes_become_terminal_colors_and_accents_switch() {
     let netrunner = sequence("Netrunner").unwrap();
-    // Netrunner is the window's 7th, base64 "Nw==".
-    let netrunner = netrunner
-        .strip_prefix("\x1b]1337;SetUserVar=QUANTIKA_THEME=Nw==\x07")
-        .unwrap();
+    let none = "\x1b]1337;SetUserVar=QUANTIKA_GRADIENT=\x07";
+    let netrunner = netrunner.strip_prefix(none).unwrap();
     assert!(netrunner.starts_with("\x1b]4;0;rgb:1b/1d/27\x07"));
     assert!(netrunner.contains("\x1b]4;15;rgb:ff/ff/ff\x07"));
     assert!(
         netrunner
             .ends_with("\x1b]10;rgb:00/ff/cc\x07\x1b]11;rgb:00/1a/22\x07\x1b]12;rgb:ff/00/55\x07")
     );
-    let own = format!("{RESET}\x1b]1337;SetUserVar=QUANTIKA_THEME=MA==\x07");
-    assert_eq!(sequence(OWN), Some(own), "0 gives the window its own");
+    assert_eq!(sequence(OWN), Some(format!("{RESET}{none}")));
     assert!(sequence("Nope").is_none());
 
-    // A theme the window hasn't got itself comes with its colors, a gradient's from the top.
-    let blacklight = user_var("QUANTIKA_THEME", "#0F0019 #D7B4FF #00F0FF");
-    assert!(sequence("Blacklight").unwrap().starts_with(&blacklight));
-    let colors = "#0A1430 #C8FFF0 #5CFFB0 #04211F #0A1430 #1E0B33";
     assert!(
         sequence(DEFAULT)
             .unwrap()
             .contains("\x1b]11;rgb:0e/11/16\x07"),
         "Quantika Steel is a gradient theme of its own"
     );
+    // The window gets a gradient's colors from the top.
     let lights = sequence("Northern Lights").unwrap();
-    assert!(lights.starts_with(&user_var("QUANTIKA_THEME", colors)));
+    let colors = "#04211F #0A1430 #1E0B33";
+    assert!(lights.starts_with(&user_var("QUANTIKA_GRADIENT", colors)));
     assert!(
         lights.contains("\x1b]11;rgb:0a/14/30\x07"),
         "a terminal gets the middle"
@@ -44,18 +39,14 @@ fn themes_become_terminal_colors_and_accents_switch() {
 }
 
 #[test]
-fn themes_have_their_own_names_and_gradients_are_themes_the_window_lacks() {
+fn themes_have_their_own_names_and_gradients_are_themes() {
     let mut names: Vec<&str> = THEMES.iter().map(|theme| theme.0).chain([OWN]).collect();
     names.sort();
     names.dedup();
     assert_eq!(names.len(), THEMES.len() + 1);
     for (name, top, bottom) in GRADIENTS {
-        let index = THEMES.iter().position(|theme| theme.0 == name);
-        assert!(index.is_some_and(|index| index >= WINDOW_THEMES), "{name}");
-        assert_eq!(
-            gradient(name),
-            Some([top, THEMES[index.unwrap()].1, bottom])
-        );
+        let theme = THEMES.iter().find(|theme| theme.0 == name).unwrap();
+        assert_eq!(gradient(name), Some([top, theme.1, bottom]));
     }
     assert_eq!(gradient("Netrunner"), None);
     for (name, background, foreground, cursor) in THEMES {

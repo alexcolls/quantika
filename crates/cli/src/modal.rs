@@ -36,6 +36,8 @@ const SHELL_HEIGHT: u16 = 18;
 pub enum Then {
     /// The Terminal pane's tab with this number, by name.
     RenameTab(u64),
+    /// The project tab with this pane in the Quantika window, by name.
+    RenameProject(u64),
     Quit,
     /// In the Quantika window with other tabs: quit this one, or all of them.
     QuitTabs,
@@ -47,6 +49,8 @@ pub enum Then {
     Fetch,
     /// A symbol to chart in a new Monitor tab.
     Chart,
+    /// The period of the low-pass filter over the Monitor's chart, or nothing for none.
+    LowPass,
     /// `yes`, to start a live run that trades real money.
     Mainnet,
     DeleteRun(i64),

@@ -47,7 +47,7 @@ rm ~/.local/share/applications/quantika.desktop</code></pre></div>
   <ol class="next">
     <li data-reveal><b>Bring in history.</b> <code>quantika-cli fetch SPY QQQ binance:BTCUSDT</code> stores daily bars; <code>--interval 1m</code> to <code>1wk</code> for others. <code>quantika-cli ls</code> lists what you have.</li>
     <li data-reveal><b>Run a backtest.</b> <code>quantika-cli backtest sma_cross --symbols SPY,QQQ fast=20 slow=100</code> prints fifteen metrics and keeps the run, its equity curve and fills.</li>
-    <li data-reveal><b>Open the app.</b> <code>quantika-cli ~/quantika</code> in your terminal, or <code>quantika ~/quantika</code> for a window of its own (it runs in WezTerm). Explorer, Terminal with Claude Code, and Monitor. <kbd>F1</kbd> lists every command.</li>
+    <li data-reveal><b>Open the app.</b> <code>quantika-cli ~/quantika</code> in your terminal, or <code>quantika ~/quantika</code> for a window of its own. Explorer, Terminal with Claude Code, and Monitor. <kbd>F1</kbd> lists every command.</li>
     <li data-reveal><b>Write a strategy.</b> A Rust type in <code>crates/strategies</code>, registered by name: <a href="/docs/strategies/">Strategies</a>. Ask Claude Code in the Terminal pane to write one.</li>
     <li data-reveal><b>Go live, carefully.</b> Testnet by default, <code>--paper</code> to simulate fills on live ticks, <code>--mainnet</code> when you mean it: <a href="/docs/live/">Live trading</a>.</li>
   </ol>

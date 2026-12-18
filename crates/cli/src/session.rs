@@ -77,10 +77,10 @@ pub fn recent(config: &Path) -> Vec<PathBuf> {
 }
 
 /// Where the Quantika window keeps its tabs, next to the settings file, `config`. Its
-/// `desktop/quantika.lua` writes it as they change and reopens them from it. A list of windows,
-/// each `{"active": index, "tabs": [{"pane": id, "root": folder, "agents": "0 1 0 0"} or
-/// {"pane": id, "cwd": folder} or {"pane": id, "welcome": true}]}`: a project tab, a shell's
-/// and one on the welcome, each also with the `"title"` its tab shows.
+/// `desktop/src/main.rs` writes it as they change and reopens them from it. A list of windows,
+/// each `{"active": index, "tabs": [{"pane": id, "title": "app", "root": folder, "agents":
+/// "0 1 0 0"}]}`: the title its tab shows, and for one that isn't on the welcome, its project's
+/// folder and what its agents are doing.
 pub fn window_file(config: &Path) -> PathBuf {
     config.with_file_name("window.json")
 }
@@ -112,7 +112,7 @@ pub fn other_tabs(config: &Path, pane: u64) -> usize {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowTab {
     pub pane: u64,
-    /// As its tab shows it: the name Alt+R gave it, or else its project's, or its program's.
+    /// As its tab shows it: the name Alt+R gave it, or else its project's.
     pub title: String,
     /// What a project's agents are doing: how many wait on an answer, work, are done and failed.
     pub agents: [usize; 4],
@@ -131,7 +131,7 @@ pub fn window_tabs(config: &Path, pane: u64) -> Vec<WindowTab> {
     (tabs.iter())
         .filter_map(|tab| {
             let pane = tab["pane"].as_u64()?;
-            let folder = (tab["root"].as_str().or(tab["cwd"].as_str()))
+            let folder = (tab["root"].as_str())
                 .and_then(|dir| Path::new(dir).file_name())
                 .map(|name| name.to_string_lossy().into_owned());
             let title = (tab["title"].as_str().map(str::to_owned))

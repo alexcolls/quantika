@@ -127,7 +127,8 @@ quantika                                                     # the same, in a wi
   sees your agents' credentials.
 - **Monitor**: candlestick charts from 1-minute bars to weekly, in real pixels where the terminal
   draws pictures (half blocks elsewhere), with volume and a cursor: `[`/`]` change the timeframe,
-  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll. A backtest run:
+  ←/→ or a click move the cursor, `+`/`-` or the wheel zoom, PgUp/PgDn scroll, `l` draws a
+  low-pass filter (Ehlers' Super Smoother) of the period you give over the closes. A backtest run:
   its return, sharpe, drawdown and trades, then the rest of its metrics, its first symbol's prices
   with every fill marked, its equity against holding that symbol, its drawdown and its fills.
   Every run, in a table that `s` sorts by return, sharpe, drawdown or trades, where Space marks
@@ -148,13 +149,14 @@ Steel until another is picked) and Stats (what the data home holds on disk, tick
 what the machine and Quantika use), then the project's git branch and changes. `F1` lists every command and its keys. Terminal tabs show the git branch after the
 directory in zsh and bash prompts.
 
-`quantika` is the same app in a WezTerm window of its own, a project per tab. With more than one
-tab, quantika-cli draws the window's tabs on its top row, each with what its agents are doing.
-Right-click one for its menu, drag it to move it, middle-click it to close it, or use
-Ctrl+Shift+T/R/D/W (new, reopen the last closed, duplicate, close) and Alt+R to rename. The
-window keeps its tabs: opened from its icon, it reopens them, and Ctrl+Q asks whether to quit
-one tab or all of them. AltGr tapped then 1–9 or ←/→ switches tabs, and Alt+Enter fills the
-screen.
+`quantika` is the same app in a window of its own, a project per tab, with nothing else to install.
+The first time, it asks where to save your projects (`~/Documents/quantika`, say): a name typed
+there later starts a project in a folder of its own inside, and Ctrl+P changes where. With more
+than one tab, quantika-cli draws the window's tabs on its top row, each with what its agents are
+doing. Right-click one for its menu, drag it to move it, middle-click it to close it, or use
+Ctrl+Shift+T/R/D/W (new, reopen the last closed, duplicate, close) and Alt+R to rename. The window
+keeps its tabs: opened from its icon, it reopens them, and Ctrl+Q asks whether to quit one tab or
+all of them. AltGr tapped then 1–9 or ←/→ switches tabs, and Alt+Enter fills the screen.
 
 ## Venues and data
 
@@ -251,7 +253,7 @@ crates/
   exec/         outbound connectors: live order entry (Binance)
   strategies/   strategies, and the registry the CLI and TUI run them by name from
   cli/          quantika-cli: the terminal app and the commands; tests/cli.rs is the end-to-end lane
-desktop/        quantika: WezTerm windows running quantika-cli, a project per tab
+desktop/        quantika: the app's own window, running quantika-cli, a project per tab
 site/           quantika.trade: the website, in Astro, built from this repository
 docs/           the documentation, also served at quantika.trade/docs
 install.sh      the one-line installer, served at quantika.trade/install.sh

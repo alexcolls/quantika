@@ -72,10 +72,10 @@ const LAYOUTS: [(&str, f32, f32); 4] = [
     ("Layout: terminal and monitor, half each", 0.0, 0.5),
 ];
 const SHOW_QUOTES: &str = "Show the watchlist's quotes in the footer";
-/// Followed by a percent. Only in the Quantika window, whose `quantika.lua` reads it.
+/// Followed by a percent. Only in the Quantika window.
 const OPACITY: &str = "Window opacity: ";
 const OPACITIES: [u8; 5] = [40, 55, 70, 85, 100];
-/// The window's own, from the `window_background_opacity` of its `base.lua`.
+/// The window's own: its `OPACITY`.
 const DEFAULT_OPACITY: u8 = 70;
 // The Project popover's rows that aren't commands. Its recent projects are paths.
 const SHELL: &str = "Switch from a shell: cd, then Ctrl+O";
@@ -245,16 +245,6 @@ fn symbol_text(text: &str) -> String {
     match text.trim().split_once(':') {
         Some((venue, symbol)) => format!("{}:{}", venue.to_lowercase(), symbol.to_uppercase()),
         None => text.trim().to_uppercase(),
-    }
-}
-
-/// Whether tab `at` of pane `from` is the first stop of [`walk`], or the last: where Alt+← or
-/// Alt+→ may leave Quantika for a pane of the window beside it.
-pub fn edge(tabs: [usize; 3], from: Focus, at: usize) -> &'static str {
-    match from {
-        Focus::Explorer if at == 0 => "first",
-        Focus::Monitor if at + 1 >= tabs[2] => "last",
-        _ => "",
     }
 }
 
@@ -479,24 +469,20 @@ pub struct App {
     /// change it.
     opacity: u8,
     pub in_window: bool,
-    /// What the Quantika window was last told of where Alt+←/→ would leave Quantika, and how many
-    /// times it was asked to do something, to tell each ask from the last.
-    edge_sent: Option<&'static str>,
+    /// How many times the Quantika window was asked to do something, to tell each ask from the
+    /// last.
     window_asks: u32,
     /// What the Quantika window was last told of the Terminal tabs: how many are blocked,
     /// working, done and failed, for this project's tab.
     agents_sent: [usize; 4],
     /// In the Quantika window: this tab's pane, and the window's tabs as its record last had
-    /// them, which this draws on its top row in place of WezTerm's tab bar, so a right-click on
-    /// one opens its menu. See `desktop/quantika.lua`.
+    /// them, which this draws on its top row, so a right-click on one opens its menu.
     window_pane: Option<u64>,
     window_tabs: Vec<session::WindowTab>,
     /// When the record last changed, to read it again only then.
     window_read: Option<std::time::SystemTime>,
     /// Where each of those tabs was drawn, and the + after them, at `window_tabs.len()`.
     window_hits: TabHits,
-    /// Whether the window was last told that this draws its tabs.
-    tabs_sent: Option<bool>,
     /// The pane of the project tab whose menu is open.
     menu_pane: Option<u64>,
     /// The project tab the left button went down on: a release on it goes to it, and on
@@ -571,14 +557,12 @@ impl App {
             opacity: DEFAULT_OPACITY,
             // Off in tests, so they act the same inside the Quantika window as outside it.
             in_window: !cfg!(test) && std::env::var_os("QUANTIKA_APP").is_some(),
-            edge_sent: None,
             window_asks: 0,
             agents_sent: [0; 4],
-            window_pane: (std::env::var("WEZTERM_PANE").ok()).and_then(|pane| pane.parse().ok()),
+            window_pane: (std::env::var("QUANTIKA_PANE").ok()).and_then(|pane| pane.parse().ok()),
             window_tabs: Vec::new(),
             window_read: None,
             window_hits: TabHits::default(),
-            tabs_sent: None,
             menu_pane: None,
             window_drag: None,
             fresh: false,
@@ -715,6 +699,8 @@ impl App {
 
     /// Saves a setting, saying so in the footer if it can't.
     fn save_setting(&mut self, key: &str, value: Value) {
+        // Over the file as it is now: another tab, or the welcome, may have saved one since.
+        self.config = session::load_config(&self.config_path);
         self.config[key] = value;
         if let Err(err) = session::save_config(&self.config_path, &self.config) {
             self.message = Some(format!("Can't save the setting: {err}"));
@@ -810,10 +796,7 @@ impl App {
                 items.push(SHOW_MONITOR.to_owned());
                 items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
                 if self.in_window {
-                    let splits = ["above", "below", "on the left", "on the right"];
-                    let splits = splits.map(|side| format!("Split: a terminal {side}"));
-                    let window = [FULL_SCREEN.to_owned()].into_iter().chain(splits);
-                    items.extend(window.filter_map(|name| keymap::named(&name).map(Command::item)));
+                    items.extend(keymap::named(FULL_SCREEN).map(Command::item));
                     items.extend(OPACITIES.map(|percent| match percent {
                         DEFAULT_OPACITY => format!("{OPACITY}{percent}% (default)"),
                         _ => format!("{OPACITY}{percent}%"),
@@ -1287,7 +1270,7 @@ impl App {
                 }
             }
             Action::Popover(kind) => self.open_popover(kind),
-            Action::Window(what) => self.ask_window(what),
+            Action::Window(what) => self.window_command(what, self.window_pane),
         }
     }
 
@@ -1452,23 +1435,12 @@ impl App {
         if self.modal.is_none() {
             self.anchor = None;
         }
-        let (tabs, at) = self.stop();
-        let edge = edge(tabs, self.focus, at);
-        if self.in_window && self.edge_sent != Some(edge) {
-            self.edge_sent = Some(edge);
-            self.to_terminal += &theme::user_var("QUANTIKA_EDGE", edge);
-        }
         let agents = self.terms.statuses();
         if self.in_window && self.agents_sent != agents {
             self.agents_sent = agents;
             let [blocked, working, done, failed] = agents;
             let value = format!("{blocked} {working} {done} {failed}");
             self.to_terminal += &theme::user_var("QUANTIKA_AGENTS", &value);
-        }
-        let drawn = self.draws_window_tabs();
-        if self.in_window && self.tabs_sent != Some(drawn) {
-            self.tabs_sent = Some(drawn);
-            self.to_terminal += &theme::user_var("QUANTIKA_TABS", if drawn { "1" } else { "" });
         }
     }
 
@@ -1639,6 +1611,11 @@ impl App {
                 let title = "Chart a symbol: SPY, BTC-USD, binance:BTCUSDT, binance-usdm:ETHUSDT, hyperliquid:BTC, alpaca:SPY, oanda:EUR_USD, ibkr:SPY";
                 self.modal = Some(Modal::input(title, "", Then::Chart));
             }
+            Cmd::AskLowPass(period) => {
+                let title = "Low-pass filter over the closes: its period in bars, empty for none";
+                let period = period.unwrap_or(20).to_string();
+                self.modal = Some(Modal::input(title, &period, Then::LowPass));
+            }
             Cmd::EditRun(id) => {
                 let spec = (self.runs.iter()).find(|run| run.id == id);
                 let spec = spec.map_or_else(|| self.spec.clone(), |run| run.spec.clone());
@@ -1804,6 +1781,9 @@ impl App {
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
             KeyCode::Char('o') => self.leave(Then::Switch(None)),
+            KeyCode::Char('r') if self.in_window => {
+                self.window_command("rename", self.window_pane);
+            }
             KeyCode::Home => self.walk_end(true),
             KeyCode::End => self.walk_end(false),
             KeyCode::PageUp => self.cycle_tab(-1),
@@ -1942,8 +1922,7 @@ impl App {
         (tabs, at)
     }
 
-    /// Alt+Home and Alt+End: Alt+←/→'s first stop or its last, where the Quantika window lands
-    /// when Alt+→ or Alt+← comes in from a pane beside Quantika.
+    /// Alt+Home and Alt+End: Alt+←/→'s first stop or its last.
     fn walk_end(&mut self, first: bool) {
         let (pane, tab) = match first {
             true => (Focus::Explorer, 0),
@@ -2010,7 +1989,7 @@ impl App {
         self.in_window && self.window_tabs.len() > 1
     }
 
-    /// The Quantika window's tabs on the top row, as its tab bar shows them, then a +: each
+    /// The Quantika window's tabs on the top row, then a +: each
     /// with its number, its title and what its agents are doing, this one's as they are now.
     fn draw_window_tabs(&mut self, frame: &mut Frame, area: Rect) {
         const PLUS: &str = " + ";
@@ -2040,7 +2019,22 @@ impl App {
         self.window_hits = hits;
     }
 
-    /// Asks the Quantika window to do `what`, through its `quantika.lua`.
+    /// Has the Quantika window do `what` to the project tab with this `pane`. Its new name is
+    /// asked for here first.
+    fn window_command(&mut self, what: &str, pane: Option<u64>) {
+        let Some(pane) = pane.filter(|_| self.in_window) else {
+            return self.ask_window(what);
+        };
+        if what != "rename" {
+            return self.ask_window(&format!("{what} {pane}"));
+        }
+        let tab = self.window_tabs.iter().find(|tab| tab.pane == pane);
+        let name = tab.map_or_else(|| self.project_name(), |tab| tab.title.clone());
+        let title = "Rename the project tab to (empty for its project's name)";
+        self.modal = Some(Modal::input(title, &name, Then::RenameProject(pane)));
+    }
+
+    /// Asks the Quantika window to do `what`: see `App::ask` in `desktop/src/main.rs`.
     fn ask_window(&mut self, what: &str) {
         if !self.in_window {
             self.message = Some("Only in the Quantika window".into());
@@ -2380,6 +2374,9 @@ impl App {
                 self.should_quit = true;
             }
             Then::RenameTab(number) => self.terms.rename(number, value),
+            Then::RenameProject(pane) => {
+                self.ask_window(&format!("rename {pane} {}", value.trim()));
+            }
             Then::Watch => {
                 let symbol = symbol_text(value);
                 if symbol.is_empty() {
@@ -2424,6 +2421,16 @@ impl App {
                     self.set_focus(Focus::Monitor);
                 }
             }
+            Then::LowPass => {
+                let period = match value.trim() {
+                    "" => None,
+                    text => Some(
+                        (text.parse().ok().filter(|&n: &usize| n > 0))
+                            .ok_or(format!("{text} isn't a number of bars"))?,
+                    ),
+                };
+                self.monitor.set_lowpass(period);
+            }
             Then::Mainnet if value.trim() == "yes" => self.go_live(true),
             Then::Mainnet => self.message = Some("Not started".into()),
             Then::Oanda(env, act) => self.oanda_act(env, act),
@@ -2443,7 +2450,7 @@ impl App {
                 if let (Action::Window(what), Some(pane)) = (command.action, self.menu_pane)
                     && matches!(then, Then::Popover(Popover::ProjectTab))
                 {
-                    self.ask_window(&format!("{what} {pane}"));
+                    self.window_command(what, Some(pane));
                     return Ok(());
                 }
                 self.run_command(command);
@@ -3235,7 +3242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alt_arrows_walk_every_pane_and_say_where_they_leave() {
+    fn alt_arrows_walk_every_pane() {
         // Explorer's 3 tabs, no Terminal tab yet, 2 Monitor tabs.
         let tabs = [3, 0, 2];
         assert_eq!(walk(tabs, Focus::Explorer, 2, 1), (Focus::Terminal, 0));
@@ -3246,14 +3253,6 @@ mod tests {
             "round"
         );
         assert_eq!(walk(tabs, Focus::Explorer, 0, -1), (Focus::Monitor, 1));
-        assert_eq!(edge(tabs, Focus::Explorer, 0), "first");
-        assert_eq!(edge(tabs, Focus::Monitor, 1), "last");
-        assert_eq!(edge(tabs, Focus::Terminal, 0), "");
-        assert_eq!(
-            edge([3, 0, 0], Focus::Monitor, 0),
-            "last",
-            "no tabs is one stop"
-        );
     }
 
     #[test]
@@ -3338,7 +3337,7 @@ mod tests {
         write(json!([
             {"pane": 3, "root": "/x/tides", "title": "tides", "agents": "1 0 0 0"},
             {"pane": 7, "root": "/x/harbor", "title": "harbor"},
-            {"pane": 9, "cwd": "/x", "title": "zsh"},
+            {"pane": 9, "root": "/x/zsh", "title": "zsh"},
         ]));
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
@@ -3355,11 +3354,6 @@ mod tests {
             row.starts_with(" 1: tides ?1  2: harbor  3: zsh  + "),
             "{row}"
         );
-        assert!(
-            app.to_terminal
-                .contains(&theme::user_var("QUANTIKA_TABS", "1"))
-        );
-
         let at = |app: &App, index: usize| {
             let rect = app.window_hits.rect(index).unwrap();
             (rect.x + 1, rect.y)
@@ -3412,11 +3406,26 @@ mod tests {
         assert!(app.modal.is_none());
         assert!(asked(&app, "duplicate 3 4"));
 
+        // Renaming asks for the name here, and an empty one gives it back its project's.
+        mouse(&mut app, MouseEventKind::Down(Right), tides);
+        (0..3).for_each(|_| app.handle(key(KeyCode::Down)));
+        app.handle(key(KeyCode::Enter));
+        app.handle(Event::Input(TermEvent::Paste("low tides".into())));
+        app.handle(key(KeyCode::Enter));
+        assert!(asked(&app, "rename 3 low tides 5"), "{}", app.to_terminal);
+        app.handle(Event::Input(TermEvent::Key(KeyEvent::new(
+            KeyCode::Char('r'),
+            KeyModifiers::ALT,
+        ))));
+        app.handle(key(KeyCode::Backspace));
+        app.handle(key(KeyCode::Enter));
+        assert!(asked(&app, "rename 7  6"), "Alt+R is for this tab");
+
         // Dragged onto another tab, it takes its place, at once.
         mouse(&mut app, MouseEventKind::Down(Left), tides);
         mouse(&mut app, MouseEventKind::Drag(Left), zsh);
         mouse(&mut app, MouseEventKind::Up(Left), zsh);
-        assert!(asked(&app, "move 3 2 5"));
+        assert!(asked(&app, "move 3 2 7"));
         let row = top(&mut app);
         assert!(row.starts_with(" 1: harbor  2: zsh  3: tides ?1 "), "{row}");
 
@@ -3434,18 +3443,13 @@ mod tests {
         );
         app.handle(key(KeyCode::Down));
         app.handle(key(KeyCode::Enter));
-        assert!(asked(&app, "quit 6"));
+        assert!(asked(&app, "quit 8"));
 
-        // Alone in the window, it leaves the tabs to the window's own tab bar.
-        app.to_terminal.clear();
+        // Alone in the window, it draws no tabs.
         write(json!([{"pane": 7, "root": "/x/harbor", "title": "harbor"}]));
         app.window_read = None;
         app.handle(Event::Tick);
         assert!(!top(&mut app).contains("1: harbor"));
-        assert!(
-            app.to_terminal
-                .contains(&theme::user_var("QUANTIKA_TABS", ""))
-        );
         std::fs::remove_dir_all(&home).unwrap();
     }
 

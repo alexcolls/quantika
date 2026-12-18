@@ -22,7 +22,7 @@ pub enum Action {
     Keys(&'static [(KeyCode, KeyModifiers)]),
     /// A footer button's popover, which has no key.
     Popover(Popover),
-    /// Asks the Quantika window to do it, through its `quantika.lua`: the keys are the window's.
+    /// Asks the Quantika window to do it, which has the keys for it, but for renaming's.
     Window(&'static str),
 }
 
@@ -230,14 +230,6 @@ pub const COMMANDS: &[Command] = &[
         "Alt+Enter",
         "fullscreen",
     ),
-    window("Split: a terminal above", "Alt+Shift+↑", "split Up"),
-    window("Split: a terminal below", "Alt+Shift+↓", "split Down"),
-    window("Split: a terminal on the left", "Alt+Shift+←", "split Left"),
-    window(
-        "Split: a terminal on the right",
-        "Alt+Shift+→",
-        "split Right",
-    ),
     keys(
         "First tab, in the Explorer pane",
         "Alt+Home",
@@ -395,6 +387,12 @@ pub const COMMANDS: &[Command] = &[
         "c",
         Pane(Focus::Monitor),
         &[(Char('c'), NONE)],
+    ),
+    keys(
+        "Monitor: a low-pass filter over the chart",
+        "l",
+        Pane(Focus::Monitor),
+        &[(Char('l'), NONE)],
     ),
     keys(
         "Monitor: refresh the chart",
