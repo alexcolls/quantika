@@ -45,7 +45,7 @@ test(cli): cover backtest's error for a missing series
 ```
 
 Types: `feat` `fix` `docs` `style` `refactor` `perf` `test` `build` `ci` `chore` `revert`. The
-scope is the crate (`core`, `data`, `engine`, `exec`, `strategies`, `cli`, `desktop`) or the
+scope is the crate (`core`, `data`, `engine`, `exec`, `strategies`, `run`, `cli`, `desktop`) or the
 subject (`deps`, `release`). A `!` after the type or scope, or a `BREAKING CHANGE:` footer, marks a
 breaking change.
 
