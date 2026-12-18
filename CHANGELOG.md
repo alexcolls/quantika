@@ -4,6 +4,21 @@ All notable changes to Quantika are documented here. This file is generated from
 
 Every Conventional Commit type is listed. While Quantika is 0.x, a `feat` or a breaking change cuts a minor and every other type a patch; `1.0.0` is a tag the repo owner pushes by hand. `0.1.0` is the baseline tag the automation started from; its section is the history before it.
 
+## [0.20.0](https://github.com/nexow-ai/quantika/compare/v0.19.0...v0.20.0) (2026-12-18)
+
+### Features
+
+* **cli:** keep the strategies agents write in the project ([35e71f0](https://github.com/nexow-ai/quantika/commit/35e71f0efab48b6edde1c9035b620ed541ed28e9))
+* **run:** run a project's own strategies from its strategies folder ([043438d](https://github.com/nexow-ai/quantika/commit/043438d6b8480ee1f876fef6bbdbc9f6d063a501))
+
+### Code Refactoring
+
+* **run:** move the commands and the live daemon out of the app ([2f2f4e4](https://github.com/nexow-ai/quantika/commit/2f2f4e40fe4fc8943c4a7f1b43b331d90674694b))
+
+### Documentation
+
+* point to the project's strategies folder instead of crates/strategies ([f69edab](https://github.com/nexow-ai/quantika/commit/f69edabc67ef8d9d3fb2fed36fbee81d77d121d8))
+
 ## [0.20.0-dev.1](https://github.com/nexow-ai/quantika/compare/v0.19.0...v0.20.0-dev.1) (2026-12-18)
 
 ### Features
