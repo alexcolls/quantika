@@ -715,6 +715,8 @@ impl App {
 
     /// Saves a setting, saying so in the footer if it can't.
     fn save_setting(&mut self, key: &str, value: Value) {
+        // Over the file as it is now: another tab, or the welcome, may have saved one since.
+        self.config = session::load_config(&self.config_path);
         self.config[key] = value;
         if let Err(err) = session::save_config(&self.config_path, &self.config) {
             self.message = Some(format!("Can't save the setting: {err}"));
