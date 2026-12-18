@@ -30,7 +30,8 @@ memmap2 = "0.9"
 # Binance's archives are zips. Already built, under flate2.
 miniz_oxide = "0.9"
 portable-pty = "0.9"
-ratatui = "0.30"
+# Without underline-color, which Quantika doesn't use and locks the crates of every other backend.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 # Real pixels in the Quantika window, kitty, iTerm2 and sixel terminals, half blocks elsewhere.
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 # SVG and 2D drawing (its tiny-skia). Without text: the logo has none, and labels are cells.
